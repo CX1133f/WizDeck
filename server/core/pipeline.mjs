@@ -104,7 +104,7 @@ export function createPipeline(config = {}) {
     return resolved.info
   }
 
-  return { outline, deck, info, timeouts }
+  return { outline, deck, provider, info, timeouts }
 }
 
 export { THEMES }

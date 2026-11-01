@@ -4,6 +4,7 @@
    路由（都在 /api/v1 之下）：
 
      POST   /outlines        材料/主题 → 摘要 + 可编辑大纲
+     POST   /decks/design    大纲 → **模型逐页写合同 SVG** → ppt-master 编译 → 回读（ppt-master 当生成器）
      POST   /decks/native    大纲 → 原生 .pptx → 完整可编辑文档（首屏默认）
      POST   /decks           大纲 → compact 课件（给自接渲染器的宿主）
      GET    /decks           我的课件（列表，不含 doc）
@@ -21,6 +22,7 @@ import { normalizeMaterial } from '../core/material.mjs'
 import { safeBase } from '../core/native.mjs'
 import { exportPptx } from '../core/pptx.mjs'
 import { nativeReportWarnings, renderNativeDeck } from '../core/native-deck.mjs'
+import { createDesigner } from '../core/design.mjs'
 import { summarizeDeck } from '../core/store.mjs'
 
 const asString = (v, max = 0) => {
@@ -213,6 +215,67 @@ export function registerGenerateRoutes(router, ctx, prefix) {
         download: `${prefix}/decks/${deck.id}/pptx`,
         export: native.exportReport && native.exportReport.counts,
         import: native.importReport && native.importReport.counts,
+      },
+      ms: Date.now() - t0,
+    }
+  })
+
+  /* 大纲 → 模型逐页写**合同 SVG** → ppt-master 编译 → 回读成可编辑文档。
+     与 /decks/native 的差别只有「谁决定版面」：那边由 expandDoc 确定性排版，
+     这边是模型写绝对坐标 —— 因此能出真公式与 custGeom，代价是逐页调模型。
+     单页校验不过就把原因回喂重试一次（省掉整页重做），仍不过就把该页剔除并在
+     warnings 里说明，不让整批失败。 */
+  router.post(`${prefix}/decks/design`, async ({ body }) => {
+    const input = readDeckInput(body, config)
+    const t0 = Date.now()
+    const resolved = pipeline.provider()          /* {ok, provider, info}；未配模型时在这里就 503 */
+    const provider = resolved.provider
+    const convert = await ctx.getConvert()
+    const designer = createDesigner({ native: ctx.native, convert })
+    const out = await designer.design({
+      provider,
+      topic: input.topic,
+      outline: input.outline,
+      title: input.title,
+      theme: input.theme,
+      size: input.size,
+      retries: Number.isFinite(body.retries) ? Number(body.retries) : 1,
+      onPage: (e) => log(`design 第 ${e.index + 1} 页 ok · ${e.ms}ms`),
+    })
+    const warnings = []
+    if (out.skipped.length) warnings.push(`${out.skipped.length} 页未通过编译前校验，已从产物中剔除`)
+    const warns = out.pages.reduce((n, p) => n + p.warnings.length, 0)
+    if (warns) warnings.push(`版面告警 ${warns} 处（模块区越界 / 整页只有一个根组等）`)
+    const deck = await store.create({
+      title: out.doc.title || input.title || input.topic || '未命名演示',
+      doc: out.doc,
+      theme: input.theme,
+      model: provider.model,
+      warnings,
+      source: { topic: input.topic, summary: input.summary, keyPoints: input.keyPoints, outline: input.outline },
+    })
+    log(`design deck ${deck.id} ${out.slides} 页 · ${out.pages.length} 页合同 SVG · ${(out.bytes.length / 1024).toFixed(1)} KB / ${Date.now() - t0} ms`)
+    return {
+      ok: true,
+      id: deck.id,
+      deck: summarizeDeck(deck),
+      doc: out.doc,
+      slides: out.slides,
+      title: deck.title,
+      model: provider.model,
+      warnings,
+      designed: {
+        generated: true,
+        editable: true,
+        slides: out.slides,
+        pages: out.pages.length,
+        skipped: out.skipped,
+        bytes: out.bytes.length,
+        compileMs: out.compileMs,
+        usage: out.usage,
+        width: out.doc.size && out.doc.size.width,
+        height: out.doc.size && out.doc.size.height,
+        download: `${prefix}/decks/${deck.id}/pptx`,
       },
       ms: Date.now() - t0,
     }
