@@ -54,6 +54,10 @@ export function contractPrompt(size, contract) {
     ``,
     `## 版面判断（这是你该做的部分，不是模板给的）`,
     `- 每页先定一个视觉重心，再决定其余元素如何退让；不要「每页都是等分卡片网格」。`,
+    `- ★ 一页只说一件事：最多 8 个元素（标题 / 要点 / 装饰合计）。`,
+    `  这不是限制艺术性，而是让这一页真的能被一眼扫完 —— 页一多、元素一密，读者就放弃了。`,
+    `- ★ SVG 要紧凑：不要写注释、不要为了换行而换行、id 取短名、不要写用不上的属性。`,
+    `  同样的画面，输出短一半，上游就能快一倍。`,
     `- 字号要有层级：正文不小于画布高度的 2.4%（本页即 ${Math.round(height * 0.024)}px 起），`,
     `  标题取正文的 1.8~2.6 倍，展示级数字可以更大但要退到背景层。`,
     `- 强调色只服务语义：同一层级的并列元素要么同色，要么按序号有明确递进关系，不得随机。`,
@@ -228,8 +232,9 @@ export function createDesigner(deps) {
     const size = { ...DEFAULT_SIZE, ...(input.size || {}) }
     const retries = Number.isFinite(input.retries) ? Math.max(0, input.retries) : 1
     /* 每页的上游超时单独给。默认 300 秒是 ai.mjs 的通用值，对「写一整页 SVG」
-       这种长输出太紧 —— 实测一次真实调用正好卡在这条线上（超过 300 秒没有响应）。 */
-    const pageTimeoutMs = Number.isFinite(input.timeoutMs) ? input.timeoutMs : 600_000
+       这种长输出太紧 —— 实测一次真实调用正好卡在这条线上（超过 300 秒没有响应）。
+       提示词已经压到「一页最多 8 个元素 + 紧凑 SVG」，输出量比初版小一半。 */
+    const pageTimeoutMs = Number.isFinite(input.timeoutMs) ? input.timeoutMs : 900_000
     /* 设计契约：主题预设 + 大纲 → 色板 / 字号阶梯 / 每页页型。
        契约比没有契约好，哪怕它不完美 —— ppt-master 的样板就是靠一份这样的约束
        把 12 种颜色和 71 个逻辑分组管住的。 */

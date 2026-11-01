@@ -282,7 +282,7 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
           `<button type="button" class="wd-gen-back">${t('改材料，重新总结')}</button>` +
         `</div>` +
         `<div class="ed-generr"></div>` +
-        `<label class="wd-gen-mode"><input type="checkbox" class="wd-gen-designmode"> ${t('由模型设计版面（逐页流式）')}</label>` +
+        `<label class="wd-gen-mode"><input type="checkbox" class="wd-gen-designmode" checked> ${t('用模型设计版面（更慢，但版面由模型判断）')}</label>` +
         `<div class="wd-gen-log" hidden></div>` +
         `<div class="wd-gen-actions">` +
           `<button type="button" class="wd-gen-build ed-primary"${canNative() ? '' : ' disabled'}>${t('生成原生 PPT')}</button>` +
