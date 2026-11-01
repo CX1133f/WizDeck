@@ -52,6 +52,8 @@ const TIMEOUT = {
   deck: 330_000,
   /** 生成 + 写 PPTX + 回读；比只生成 compact 多两步转换 */
   nativeDeck: 420_000,
+  /** 设计路线：逐页调模型写 SVG（每页 1~2 次上游调用），再编译再回读 */
+  designDeck: 900_000,
   convert: 180_000,
   native: 240_000,
   deck_read: 30_000,
@@ -349,6 +351,81 @@ export interface NativeDeckInfo {
   import?: { carried?: number; approximated?: number; dropped?: number }
 }
 
+/** 设计路线流式事件：服务端逐条推，界面逐条显示在右栏。 */
+export interface DesignEvent {
+  type: 'stage' | 'page-start' | 'page-invalid' | 'page-ok' | 'page-skipped' | 'page-error' | 'done' | 'error'
+  [key: string]: unknown
+}
+
+/**
+ * 设计路线 · 流式：把「正在做什么」逐条推给界面（右栏直接显示）。
+ *
+ * 用 fetch + ReadableStream 读文本流，而不是 EventSource：EventSource 只能 GET，
+ * 也带不了请求体（这里要 POST 一整份大纲）。
+ */
+export async function designDeckStream(
+  req: DeckRequest,
+  onEvent: (e: DesignEvent) => void,
+): Promise<NativeDeckResult> {
+  const res = await fetch(`${apiBase()}/decks/design/stream`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      outline: req.outline,
+      topic: req.topic || '',
+      title: req.title || '',
+      summary: req.summary || '',
+      keyPoints: req.keyPoints || [],
+      theme: req.theme || '',
+      size: req.size || null,
+    }),
+  })
+  if (!res.ok || !res.body) {
+    throw new ApiError(`流式生成请求失败（${res.status}）`, 'stream-failed', res.status)
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  let done: any = null
+  let failure: { error?: string; detail?: string } | null = null
+  while (true) {
+    const { value, done: fin } = await reader.read()
+    if (fin) break
+    buf += decoder.decode(value, { stream: true })
+    let cut = buf.indexOf('\n\n')
+    while (cut >= 0) {
+      const chunk = buf.slice(0, cut)
+      buf = buf.slice(cut + 2)
+      const line = chunk.split('\n').find((l) => l.startsWith('data: '))
+      if (line) {
+        let ev: DesignEvent | null = null
+        try { ev = JSON.parse(line.slice(6)) } catch { ev = null }
+        if (ev) {
+          if (ev.type === 'done') done = ev
+          else if (ev.type === 'error') failure = ev as any
+          onEvent(ev)
+        }
+      }
+      cut = buf.indexOf('\n\n')
+    }
+  }
+  if (failure) throw new ApiError(failure.detail || '生成失败', failure.error || 'stream-failed')
+  if (!done) throw new ApiError('生成流没有给出结果', 'stream-empty')
+  const designed = done.designed || {}
+  return {
+    ...done,
+    native: {
+      generated: true,
+      editable: true,
+      slides: done.slides || 0,
+      bytes: Number(designed.bytes) || 0,
+      width: designed.width,
+      height: designed.height,
+      download: String(designed.download || ''),
+    },
+  }
+}
+
 export interface NativeDeckResult extends DeckResult {
   native: NativeDeckInfo
 }
@@ -369,6 +446,40 @@ export function generateNativeDeck(req: DeckRequest): Promise<NativeDeckResult> 
     theme: req.theme || '',
     size: req.size || null,
   }, TIMEOUT.nativeDeck)
+}
+
+/**
+ * 第 2 阶段（设计路线）：大纲 → **模型逐页写合同 SVG** → ppt-master 编译 → 可编辑文档。
+ *
+ * 与 generateNativeDeck 的差别只有「谁决定版面」：那边由服务端 expandDoc 确定性
+ * 排版（快、稳，但观感是模板的）；这边模型逐页写绝对坐标 SVG（慢，每页 1~2 次
+ * 上游调用，但版面由模型判断，并能出真公式与 custGeom 自由曲线）。
+ *
+ * 返回形状与原生路线一致（native 字段），调用方可以互换使用。
+ */
+export async function designDeck(req: DeckRequest): Promise<NativeDeckResult> {
+  const res = await post<NativeDeckResult & { designed?: Record<string, any> }>('/decks/design', {
+    outline: req.outline,
+    topic: req.topic || '',
+    title: req.title || '',
+    summary: req.summary || '',
+    keyPoints: req.keyPoints || [],
+    theme: req.theme || '',
+    size: req.size || null,
+  }, TIMEOUT.designDeck)
+  const designed = res.designed || {}
+  return {
+    ...res,
+    native: {
+      generated: true,
+      editable: true,
+      slides: res.slides || 0,
+      bytes: Number(designed.bytes) || 0,
+      width: designed.width,
+      height: designed.height,
+      download: String(designed.download || ''),
+    },
+  }
 }
 
 /** 下载服务端保存的课件对应的原生 .pptx（按当前内容现场导出）。 */

@@ -22,8 +22,8 @@ import {
   OUTLINE_KINDS, kindLabel, type GenTheme,
 } from './genform.ts'
 import {
-  generateOutline, generateNativeDeck, pickTextFile,
-  type OutlinePage, type OutlineResult, type ServerStatus,
+  generateOutline, generateNativeDeck, designDeckStream, pickTextFile,
+  type OutlinePage, type OutlineResult, type ServerStatus, type DesignEvent,
 } from './api.ts'
 
 export interface WizardApplyMeta {
@@ -282,6 +282,8 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
           `<button type="button" class="wd-gen-back">${t('改材料，重新总结')}</button>` +
         `</div>` +
         `<div class="ed-generr"></div>` +
+        `<label class="wd-gen-mode"><input type="checkbox" class="wd-gen-designmode"> ${t('由模型设计版面（逐页流式）')}</label>` +
+        `<div class="wd-gen-log" hidden></div>` +
         `<div class="wd-gen-actions">` +
           `<button type="button" class="wd-gen-build ed-primary"${canNative() ? '' : ' disabled'}>${t('生成原生 PPT')}</button>` +
         `</div>` +
@@ -387,19 +389,37 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
     error = ''
     const btn = el.querySelector<HTMLButtonElement>('.wd-gen-build')!
     const back = el.querySelector<HTMLButtonElement>('.wd-gen-back')!
+    const log = el.querySelector<HTMLElement>('.wd-gen-log')!
+    /* 「由模型设计版面」走流式：逐页的进度、校验原因、重试都推到右边的日志里。
+       模板路线不流式（本来就快），但也写一条，免得两条路线的界面行为不一致。 */
+    const designMode = !!el.querySelector<HTMLInputElement>('.wd-gen-designmode')?.checked
+    if (log) {
+      log.innerHTML = ''
+      log.removeAttribute('hidden')
+    }
     btn.disabled = true
     back.disabled = true
-    btn.textContent = t('正在生成原生 PPT…')
+    btn.textContent = designMode ? t('正在逐页设计…') : t('正在生成原生 PPT…')
     try {
-      const built = await generateNativeDeck({
-        outline,
-        topic,
-        title: result.title,
-        summary: summaryText,
-        keyPoints: result.keyPoints,
-        theme,
-        size: api.size(),
-      })
+      const built = designMode
+        ? await designDeckStream({
+            outline,
+            topic,
+            title: result.title,
+            summary: summaryText,
+            keyPoints: result.keyPoints,
+            theme,
+            size: api.size(),
+          }, (ev) => appendDesignLog(log, ev))
+        : await generateNativeDeck({
+            outline,
+            topic,
+            title: result.title,
+            summary: summaryText,
+            keyPoints: result.keyPoints,
+            theme,
+            size: api.size(),
+          })
       /* 服务端已经写完 .pptx 并读回来了；这一步是把它装进编辑器。 */
       btn.textContent = t('正在渲染可编辑稿…')
       await new Promise((resolve) => setTimeout(resolve, 0))
@@ -430,6 +450,54 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
     destroy: () => el.remove(),
     focus: () => el.querySelector<HTMLElement>('.gen-material, .gen-summary')?.focus(),
   }
+}
+
+/** 把流式事件写成一行行人话，追加到右边的生成日志里。 */
+function appendDesignLog(host: HTMLElement | null, ev: DesignEvent): void {
+  if (!host) return
+  const idx = Number(ev.index)
+  const errs = Array.isArray(ev.errors) ? (ev.errors as string[]).join('；') : ''
+  let text = ''
+  let kind = 'info'
+  switch (ev.type) {
+    case 'stage':
+      text = `阶段 · ${String(ev.stage)}`
+      break
+    case 'page-start':
+      text = `第 ${idx + 1} 页 · ${String(ev.title || '')} 开始设计`
+      break
+    case 'page-invalid':
+      text = `第 ${idx + 1} 页校验未过：${errs}`
+      kind = 'warn'
+      break
+    case 'page-ok':
+      text = `第 ${idx + 1} 页完成 · ${String(ev.ms ?? '')}ms`
+      kind = 'ok'
+      break
+    case 'page-skipped':
+      text = `第 ${idx + 1} 页被跳过：${errs}`
+      kind = 'bad'
+      break
+    case 'page-error':
+      text = `第 ${idx + 1} 页模型调用失败：${String(ev.detail || '')}`
+      kind = 'bad'
+      break
+    case 'done':
+      text = `完成 · ${String(ev.slides ?? '')} 页`
+      kind = 'ok'
+      break
+    case 'error':
+      text = `失败：${String(ev.detail || '')}`
+      kind = 'bad'
+      break
+    default:
+      text = String(ev.type)
+  }
+  const row = document.createElement('div')
+  row.className = `wd-gen-logrow is-${kind}`
+  row.textContent = text
+  host.appendChild(row)
+  host.scrollTop = host.scrollHeight
 }
 
 function themeChip(id: GenTheme, active: boolean): string {

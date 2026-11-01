@@ -3752,3 +3752,50 @@ input.ed-toggle { width: 16px; height: 16px; accent-color: var(--accent); cursor
   padding-inline-start: 0;
 }
 .ed-group.ed-group-right::before { display: none; }
+
+/* ── 生成过程的流式日志（设计路线）────────────────────────────────────────
+   「由模型设计版面」时，逐页的进度、校验原因、重试都落在这里。
+   放在大纲下方而不是右栏：向导本身是一列窄面板，日志需要的是「高度」不是「宽度」，
+   挤到右栏会变成一列看不清的短行。 */
+.wd-gen-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.wd-gen-mode input { accent-color: var(--accent-solid); }
+.wd-gen-log {
+  margin-top: 10px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+.wd-gen-logrow { white-space: pre-wrap; word-break: break-word; }
+.wd-gen-logrow.is-ok { color: var(--accent-solid); }
+.wd-gen-logrow.is-warn { color: var(--ink); }
+.wd-gen-logrow.is-bad { color: #d64545; }
+
+/* 首屏的「我的课件」小按钮：首屏留给「开始生成」，课件详情点了才展开。 */
+.wd-start-decks {
+  margin-top: 10px;
+  padding: 7px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.wd-start-decks:hover { border-color: var(--accent-solid); color: var(--accent-solid); }
+.wd-start-decks.is-on { border-color: var(--accent-solid); color: var(--accent-solid); }

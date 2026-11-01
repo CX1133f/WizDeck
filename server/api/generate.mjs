@@ -281,6 +281,86 @@ export function registerGenerateRoutes(router, ctx, prefix) {
     }
   })
 
+  /* 设计路线 · 流式：把「正在做什么」逐条推给前端。
+     用 SSE 而不是 WebSocket：单向、零依赖、自带断线语义，而且这个服务要能挂进
+     别人的框架 —— SSE 只需要能写裸响应（ctx 里带了 res）。
+     事件：stage（阶段）/ page-start / page-invalid（校验没过，带原因）/ page-retry /
+     page-ok / page-skipped / page-error（上游失败）/ done / error。 */
+  router.post(`${prefix}/decks/design/stream`, async ({ body, res }) => {
+    /* 先开流，再做入参校验：流式端点如果在校验失败时直接返回 400，
+       客户端拿到的就是一个没有事件流的裸错误，右栏什么也显示不出来。
+       顺序反过来之后，任何问题都变成流里的一条 error 事件。 */
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Connection: 'keep-alive',
+      /* 关掉反向代理的缓冲，否则事件会被攒着一起发，流式就没了 */
+      'X-Accel-Buffering': 'no',
+    })
+    const send = (event) => {
+      try { res.write(`data: ${JSON.stringify(event)}\n\n`) } catch { /* 客户端已断开 */ }
+    }
+    try {
+      const input = readDeckInput(body, config)
+      const resolved = pipeline.provider()
+      const provider = resolved.provider
+      const convert = await ctx.getConvert()
+      const designer = createDesigner({ native: ctx.native, convert })
+      send({ type: 'stage', stage: 'start', pages: (input.outline || []).length })
+      const out = await designer.design({
+        provider,
+        topic: input.topic,
+        outline: input.outline,
+        title: input.title,
+        theme: input.theme,
+        size: input.size,
+        retries: Number.isFinite(body.retries) ? Number(body.retries) : 1,
+        timeoutMs: Number.isFinite(body.timeoutMs) ? Number(body.timeoutMs) : undefined,
+        onEvent: send,
+      })
+      const warnings = []
+      if (out.skipped.length) warnings.push(`${out.skipped.length} 页未通过编译前校验，已从产物中剔除`)
+      const warns = out.pages.reduce((n, p) => n + p.warnings.length, 0)
+      if (warns) warnings.push(`版面告警 ${warns} 处（模块区越界 / 整页只有一个根组等）`)
+      const deck = await store.create({
+        title: out.doc.title || input.title || input.topic || '未命名演示',
+        doc: out.doc,
+        theme: input.theme,
+        model: provider.model,
+        warnings,
+        source: { topic: input.topic, summary: input.summary, keyPoints: input.keyPoints, outline: input.outline },
+      })
+      send({
+        type: 'done',
+        id: deck.id,
+        deck: summarizeDeck(deck),
+        doc: out.doc,
+        slides: out.slides,
+        title: deck.title,
+        model: provider.model,
+        warnings,
+        designed: {
+          pages: out.pages.length,
+          skipped: out.skipped,
+          bytes: out.bytes.length,
+          compileMs: out.compileMs,
+          usage: out.usage,
+          width: out.doc.size && out.doc.size.width,
+          height: out.doc.size && out.doc.size.height,
+          download: `${prefix}/decks/${deck.id}/pptx`,
+        },
+      })
+    } catch (e) {
+      send({
+        type: 'error',
+        error: (e && e.code) || 'internal-error',
+        detail: (e && e.detail) || (e && e.message) || '服务内部出错',
+      })
+    } finally {
+      try { res.end() } catch { /* ignore */ }
+    }
+  })
+
   router.get(`${prefix}/decks`, async ({ query }) => {
     const limit = Math.max(1, Math.min(200, Number(query.get('limit')) || 50))
     const offset = Math.max(0, Number(query.get('offset')) || 0)

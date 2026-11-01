@@ -208,10 +208,21 @@ export function createDesigner(deps) {
 
     const size = { ...DEFAULT_SIZE, ...(input.size || {}) }
     const retries = Number.isFinite(input.retries) ? Math.max(0, input.retries) : 1
+    /* 每页的上游超时单独给。默认 300 秒是 ai.mjs 的通用值，对「写一整页 SVG」
+       这种长输出太紧 —— 实测一次真实调用正好卡在这条线上（超过 300 秒没有响应）。 */
+    const pageTimeoutMs = Number.isFinite(input.timeoutMs) ? input.timeoutMs : 600_000
     const system = contractPrompt(size)
     const pages = []
     const failures = []
     let usage = { promptTokens: 0, completionTokens: 0 }
+
+    /* 事件流：调用方（HTTP SSE / 宿主）拿它把「正在做什么」讲给人听 */
+    const emit = (event) => {
+      if (typeof input.onEvent === 'function') {
+        try { input.onEvent(event) } catch { /* 观察者出错不该影响生成 */ }
+      }
+    }
+    emit({ type: 'stage', stage: 'design', pages: outline.length })
 
     for (let i = 0; i < outline.length; i++) {
       const messages = [{ role: 'system', content: system }]
@@ -220,8 +231,19 @@ export function createDesigner(deps) {
       let svg = ''
       let verdict = { ok: false, errors: ['未产出'], warnings: [] }
       const t0 = Date.now()
+      emit({ type: 'page-start', index: i, title: outline[i].title || '' })
       for (let attempt = 0; attempt <= retries; attempt++) {
-        const r = await input.provider.complete(messages, { timeoutMs: input.timeoutMs })
+        let r
+        try {
+          r = await input.provider.complete(messages, { timeoutMs: pageTimeoutMs })
+        } catch (e) {
+          /* 单页的上游失败（超时 / 拒答 / 网关错误）不该整批失败：
+             记成这一页被跳过，继续下一页，最后在 warnings 里说明。 */
+          const detail = (e && e.detail) || (e && e.message) || String(e)
+          verdict = { ok: false, errors: [`模型调用失败：${detail}`], warnings: [] }
+          emit({ type: 'page-error', index: i, attempt, detail })
+          break
+        }
         if (r.usage) {
           usage.promptTokens += Number(r.usage.prompt_tokens || r.usage.promptTokens || 0)
           usage.completionTokens += Number(r.usage.completion_tokens || r.usage.completionTokens || 0)
@@ -234,6 +256,7 @@ export function createDesigner(deps) {
         }
         if (parsed) verdict = validateSvg(parsed, size)
         if (verdict.ok) { svg = parsed; break }
+        emit({ type: 'page-invalid', index: i, attempt, errors: verdict.errors })
         /* 把具体原因回喂：这是省掉「整页重做」的关键，也是唯一能让模型学会本页约束的方式 */
         messages.push({ role: 'assistant', content: parsed || '' })
         messages.push({
@@ -245,6 +268,7 @@ export function createDesigner(deps) {
 
       if (!verdict.ok) {
         failures.push({ page: i + 1, title: outline[i].title || '', errors: verdict.errors })
+        emit({ type: 'page-skipped', index: i, errors: verdict.errors })
         continue
       }
       pages.push({
@@ -253,6 +277,7 @@ export function createDesigner(deps) {
         notes: outline[i].note || '',
         warnings: verdict.warnings,
       })
+      emit({ type: 'page-ok', index: i, warnings: verdict.warnings, ms: Date.now() - t0 })
       if (input.onPage) input.onPage({ index: i, ok: true, warnings: verdict.warnings, ms: Date.now() - t0 })
     }
 
@@ -261,6 +286,7 @@ export function createDesigner(deps) {
         `${outline.length} 页都没有通过编译前校验。第一页的原因：${(failures[0] && failures[0].errors.join('；')) || '未知'}`)
     }
 
+    emit({ type: 'stage', stage: 'compile', pages: pages.length })
     const compiled = await native.compile({
       svgs: pages,
       width: size.width,
@@ -270,6 +296,7 @@ export function createDesigner(deps) {
       nativeObjects: false,
       transition: 'fade',
     })
+    emit({ type: 'stage', stage: 'readback' })
     const read = await convert.mod.convertPptx(compiled.bytes)
     const doc = read && read.doc
     if (!doc || !Array.isArray(doc.slides) || !doc.slides.length) {

@@ -54,13 +54,14 @@ export async function showStartScreen(api: StartScreenApi): Promise<void> {
       `<div class="wd-start-foot">` +
         `<button type="button" class="wd-start-enter"></button>` +
         `<span class="wd-start-entermeta"></span>` +
+        `<button type="button" class="wd-start-decks">${t('我的课件')}</button>` +
       `</div>` +
     `</aside>` +
     `<main class="wd-start-hero">` +
       `<div class="wd-start-hero-card">` +
         `<h1>${t('我的课件')}</h1>` +
         `<p class="wd-start-lede">${t('生成的稿子都存在服务端：打开、继续改、导出原生 PowerPoint。')}</p>` +
-        `<div class="wd-decklist"></div>` +
+        `<div class="wd-decklist" hidden></div>` +
       `</div>` +
     `</main>`
 
@@ -126,6 +127,19 @@ export async function showStartScreen(api: StartScreenApi): Promise<void> {
   } else {
     void renderDecks(list, api, el)
   }
+
+  /* 「我的课件」是一个小按钮：首屏留给「开始生成」，点它才展开课件详情。
+     列表在 hero 里默认是隐藏的（.wd-decklist 带 hidden），这里负责开合。 */
+  const decksBtn = el.querySelector<HTMLButtonElement>('.wd-start-decks')!
+  if (decksBtn) {
+    decksBtn.addEventListener('click', () => {
+      const open = list.hasAttribute('hidden')
+      if (open) list.removeAttribute('hidden')
+      else list.setAttribute('hidden', '')
+      decksBtn.classList.toggle('is-on', open)
+      if (open) list.scrollIntoView({ block: 'nearest' })
+    })
+  }
 }
 
 async function renderDecks(host: HTMLElement, api: StartScreenApi, screen: HTMLElement) {
@@ -146,7 +160,7 @@ async function renderDecks(host: HTMLElement, api: StartScreenApi, screen: HTMLE
         `<div class="wd-deck" data-id="${escapeAttr(d.id)}">` +
           `<div class="wd-deck-main">` +
             `<div class="wd-deck-title">${escapeHtml(d.title || t('未命名演示'))}</div>` +
-            `<div class="wd-deck-meta">${d.slides} ${t('页')} · ${escapeHtml(shortTime(d.updatedAt))}${d.source && d.source.topic ? ` · ${escapeHtml(d.source.topic)}` : ''}</div>` +
+            `<div class="wd-deck-meta">${d.slides} ${t('页')} · ${escapeHtml(shortTime(d.updatedAt))}${d.source && d.source.topic ? ` · ${escapeHtml(d.source.topic)}` : ''}${d.model ? ` · ${escapeHtml(d.model)}` : ''}</div>` +
           `</div>` +
           `<div class="wd-deck-actions">` +
             `<button type="button" class="wd-deck-open ed-primary">${t('打开')}</button>` +
