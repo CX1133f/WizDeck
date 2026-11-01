@@ -60,6 +60,8 @@ const DECK = {
       { layout: 'layout-title-content', elements: [
         { type: 'text', role: 'title', md: '进展' },
         { type: 'text', role: 'body', md: '- 完成 A\n- 完成 B' }] },
+      // 新词表页型：两栏对照。落成 layout-two-col 的两栏（left / right）。
+      { kind: 'two-col', title: '两条并行的线', left: '左栏的内容', right: '右栏的内容' },
     ],
   },
 };
@@ -225,6 +227,26 @@ console.log('\n— 上游正常：点一下，稿子要进编辑器 —');
 const ok = await clickGenerate('点按钮的测试');
 check('起始屏关掉了（不是还杵在原地）', ok.outcome.kind === 'loaded' && !ok.ui.startOpen, ok.outcome.kind);
 check('编辑器里确实有那几页', ok.ui.slides > 0 && ok.ui.title.includes('点按钮的测试稿'), ok.ui.title + ' / ' + ok.ui.slides + ' 页');
+
+/* ── 1b. 两栏页在编辑器里是真的并排 ─────────────────────────────────────── */
+console.log('\n— two-col 落进编辑器：两栏并排，不是一栏文字 —');
+const twoCol = await evaluate(`(() => {
+  const doc = window.wizdeck && window.wizdeck.doc;
+  if (!doc) return null;
+  const s = (doc.slides || []).find((sl) => (sl.elements || []).some((e) => String(e.html || '').includes('左栏的内容')));
+  if (!s) return { found: false };
+  const els = (s.elements || [])
+    .filter((e) => e.type === 'text' && (String(e.html || '').includes('左栏的内容') || String(e.html || '').includes('右栏的内容')))
+    .map((e) => ({ text: String(e.html || '').replace(/<[^>]*>/g, '').trim(), x: e.x, y: e.y, w: e.w }));
+  return { found: true, els };
+})()`);
+check('两栏页进了编辑器', !!(twoCol && twoCol.found), JSON.stringify(twoCol));
+check('两栏都填上了内容', !!(twoCol && twoCol.els && twoCol.els.length === 2),
+  twoCol && JSON.stringify(twoCol.els));
+check('两栏是并排的（x 不同、y 相同）',
+  !!(twoCol && twoCol.els && twoCol.els.length === 2
+    && twoCol.els[0].x !== twoCol.els[1].x && twoCol.els[0].y === twoCol.els[1].y),
+  twoCol && JSON.stringify(twoCol.els));
 
 /* ── 2. 上游额度用尽 ─────────────────────────────────────────────────────── */
 console.log('\n— 上游额度用尽（403 + 一整段英文 JSON）：要说人话 —');

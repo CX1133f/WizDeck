@@ -6,17 +6,19 @@
    合同，而不是模型的品味：
 
      1. /health 报出 generate 能力，且**密钥不在健康报告里**
-     2. POST /generate → compact wizdeck/slides 文档：九种页型（cover/section/
-        bullets/cards/stats/table/chart/quote/closing）各自落对了地方——文字页
-        走 layout+role，数据页（stats/table/chart）走显式画框，出来的是**真
+     2. POST /generate → compact wizdeck/slides 文档：十种页型（cover/section/
+        bullets/two-col/cards/stats/table/chart/quote/closing）各自落对了地方——
+        文字页走 layout+role，数据页（stats/table/chart）走显式画框，出来的是**真
         TableElement / 真 ChartElement**，坐标按 doc.size 缩放且不越界
      3. 模型写歪的东西（编造的 kind、没标题、卡片不是三张、行与表头不等长、
         超字数）被丢掉或截断，并且**说出来**
-     4. 听众/语气/语言/主题风格真的进了提示词；主题预设落在 doc.theme 与每页
+     4. **撑不起的数据页降级成要点页**：2 列 1 行的表、2 个分类的图、1 个数字的
+        数字页都不再出表格/图表，内容转成文字保留（不丢），并说出来
+     5. 听众/语气/语言/主题风格真的进了提示词；主题预设落在 doc.theme 与每页
         background 上
-     5. 旧契约（layout + role 直出）仍然接受
-     6. 上游 4xx 的错误文本里，我们的密钥已被抹掉
-     7. 没主题 → 400；桥没配 AI → 503 并说明缺哪一项
+     6. 旧契约（layout + role 直出）仍然接受
+     7. 上游 4xx 的错误文本里，我们的密钥已被抹掉
+     8. 没主题 → 400；桥没配 AI → 503 并说明缺哪一项
 
    用法：node scripts/test-generate.mjs
    只验桥这一侧。外壳里那条「菜单 → 生成 → 落地成可编辑课件」的链路走的是
@@ -100,13 +102,19 @@ const REPLY = JSON.stringify({
      · cards 只有两张          → 降级成要点页（三卡底板不会留一块空的）
      · stats 给五个数字        → 只留前四个
      · table 一行不等长 + 超长单元格 → 丢那行 + 截断那格
-   chart 两种：柱状（两个系列）与饼图（一个系列）。 */
+   chart 两种：柱状（两个系列）与饼图（一个系列）。
+   另外四种「撑不起」的数据页（成分不足）也各来一页：
+   · table 只有 2 列 2 行   → 降级成要点页（不是表格页）
+   · chart 只有 2 个分类    → 降级成要点页（两个切片的饼图不是图表）
+   · stats 只有 1 个数字    → 降级成要点页
+   · two-col 只有一栏       → 降级成要点页（不留半页空白） */
 const REPLY_KINDS = JSON.stringify({
-  title: '九种页型全跑一遍',
+  title: '十种页型全跑一遍',
   slides: [
     { kind: 'cover', title: '季度回顾', subtitle: '2026 年第三季度', notes: '开场说清楚这页解决什么。' },
     { kind: 'section', kicker: '第一部分', title: '业务进展' },
     { kind: 'bullets', title: '三件做完的事', bullets: ['**A** 上线', 'B 灰度到 20%', 'C 停了旧链路'] },
+    { kind: 'two-col', title: '两条并行的线', left: '现状靠人工排期，交付靠加班。', right: '目标是把流程固化下来，让交付可预期。' },
     { kind: 'cards', title: '三条主线', cards: [
       { title: '增长', body: '新增用户 42 万' },
       { title: '留存', body: '次月留存 61%' },
@@ -122,7 +130,7 @@ const REPLY_KINDS = JSON.stringify({
       { value: '4', label: '四' }, { value: '5', label: '五' }] },
     { kind: 'table', title: '各区域对照', columns: ['区域', '营收', '同比'], rows: [
       ['华东', '1200', '+12%'], ['华北', '900', '+6%'], ['华南', '700', '-3%']] },
-    // 一行不等长 + 一个超长单元格
+    // 一行不等长 + 一个超长单元格（只有 2 列 → 成分不足，降级成要点页）
     { kind: 'table', title: '脏表格', columns: ['项', '值'], rows: [
       ['甲', '乙'], ['丙'], ['丁', '长'.repeat(60)]], subtitle: '这一页会被修' },
     { kind: 'chart', title: '月度趋势', chartType: 'column',
@@ -137,6 +145,12 @@ const REPLY_KINDS = JSON.stringify({
     { kind: 'timeline', title: '不该存在' },
     // 没有标题 —— 整页丢掉
     { kind: 'bullets', bullets: ['这条没有标题'] },
+    // ── 撑不起的数据页：成分不够，不该出表格/图表/数字页 ──
+    { kind: 'table', title: '两行的表', columns: ['方案', '代价'], rows: [['自建', '高'], ['外采', '中']] },
+    { kind: 'chart', title: '两个分类的图', chartType: 'pie',
+      categories: ['做', '不做'], series: [{ name: '人数', values: [3, 7] }] },
+    { kind: 'stats', title: '一个数字的页', stats: [{ value: '42%', label: '转化率' }] },
+    { kind: 'two-col', title: '少一栏', left: '只有左栏有内容。' },
   ],
 });
 
@@ -397,26 +411,29 @@ check('说了没有的槽位', /card1/.test(w), w);
 check('说了不支持的元素类型', /image/.test(w), w);
 check('说了截断', /截断/.test(w), w);
 
-/* ── 2b. 九种页型：文字页走版式，数据页走画框 ─────────────────────────── */
-console.log('\n— 九种页型（含真表格 / 真图表）—');
+/* ── 2b. 十种页型：文字页走版式，数据页走画框 ─────────────────────────── */
+console.log('\n— 十种页型（含真表格 / 真图表）—');
 const SIZE = { width: 1280, height: 720 };
 const post = (body) => fetch(`${BASE}/generate`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
 }).then((r) => r.json());
 
 const k = await post({
-  topic: 'KINDS 九种页型全跑一遍', pages: 13,
+  topic: 'KINDS 十种页型全跑一遍', pages: 18,
   audience: '管理层', tone: 'formal', language: 'zh-Hans', theme: 'ink', size: SIZE,
 });
 check('返回 ok', k.ok === true, k.detail || k.error);
 const kdoc = k.doc || {};
 const kslides = kdoc.slides || [];
-check('留下 13 页（编造的 timeline 与没标题的 bullets 各丢一页）', kslides.length === 13, `实际 ${kslides.length}`);
+check('留下 18 页（编造的 timeline 与没标题的 bullets 各丢一页）', kslides.length === 18, `实际 ${kslides.length}`);
 
 const layoutSlides = kslides.filter((s) => s.layout);
 const dataSlides = kslides.filter((s) => !s.layout);
-check('七页文字走内置版式', layoutSlides.length === 7, `实际 ${layoutSlides.length}`);
-check('六页数据走显式画框（stats×2 / table×2 / chart×2）', dataSlides.length === 6, `实际 ${dataSlides.length}`);
+check('十三页文字走内置版式', layoutSlides.length === 13, `实际 ${layoutSlides.length}`);
+check('五页数据走显式画框（stats×2 / table×1 / chart×2）', dataSlides.length === 5, `实际 ${dataSlides.length}`);
+check('数据页占比不超过三分之一（不是每页都塞表格图表）',
+  dataSlides.length / kslides.length <= 1 / 3,
+  `${dataSlides.length}/${kslides.length} = ${(dataSlides.length / kslides.length * 100).toFixed(1)}%`);
 check('文字页的版式都在词表里', layoutSlides.every((s) => !!SLOTS[s.layout]), layoutSlides.map((s) => s.layout).join(','));
 /* 版式的每个槽位都会实例化，缺一个就会漏出「Click to add subtitle」这类占位
    文案——所以角色集合必须与版式槽位集合**完全相等**。 */
@@ -459,6 +476,31 @@ const statsTexts = kslides.flatMap((s) => s.elements)
 check('数字页的大数字用强调色、字号跟着缩放（64 → 51）',
   statsTexts.length === 7 && statsTexts.every((e) => e.fontSize === 51), `实际 ${statsTexts.length} 个`);
 
+/* ── 撑不起的数据页：一个都不该再出表格/图表/数字页 ────────────────────── */
+console.log('\n— 撑不起的数据页被降级了（不是「表格图标」）—');
+const allTables = kslides.flatMap((s) => s.elements).filter((e) => e.type === 'table');
+check('没有 2 列的小表（表至少 3 列 3 行）',
+  allTables.every((t) => t.columns.length >= 3 && t.rows.length >= 4),
+  JSON.stringify(allTables.map((t) => [t.columns.length, t.rows.length])));
+const allCharts = kslides.flatMap((s) => s.elements).filter((e) => e.type === 'chart');
+const chartCats = (c) => (c.option && c.option.xAxis ? c.option.xAxis.data : (c.option.series[0] || {}).data || []).length;
+check('没有 2 个分类的小图（图至少 3 个分类）', allCharts.every((c) => chartCats(c) >= 3),
+  JSON.stringify(allCharts.map(chartCats)));
+const statsPages = dataSlides.filter((s) => !s.elements.some((e) => e.type === 'chart' || e.type === 'table'));
+check('数字页至少两个大数字（一个数字不单独占一页）',
+  statsPages.every((s) => s.elements.filter((e) => e.type === 'text' && e.fontSize >= 40).length >= 2),
+  JSON.stringify(statsPages.map((s) => s.elements.filter((e) => e.type === 'text' && e.fontSize >= 40).length)));
+
+const twoCol = kslides.filter((s) => s.layout === 'layout-two-col');
+check('two-col 落成两栏版式（left / right 各一栏）',
+  twoCol.length === 1 && twoCol[0].elements.map((e) => e.role).sort().join(',') === 'left,right,title',
+  JSON.stringify(twoCol.map((s) => s.elements.map((e) => e.role))));
+
+const bodies = layoutSlides.map((s) => (s.elements.find((e) => e.role === 'body') || {}).md || '').join('\n');
+check('降级成要点页的内容没丢（表/图的每一行都还在）',
+  /自建/.test(bodies) && /外采/.test(bodies) && /甲/.test(bodies) && /做/.test(bodies) && /42%/.test(bodies),
+  bodies.replace(/\n/g, ' | ').slice(0, 220));
+
 check('主题预设落在 doc.theme',
   kdoc.theme && kdoc.theme.background === INK.background && kdoc.theme.color === INK.color && kdoc.theme.accent === INK.accent,
   JSON.stringify(kdoc.theme));
@@ -466,13 +508,17 @@ check('每页都盖了主题背景', kslides.every((s) => s.background === INK.b
 check('演讲备注保留了', kslides.some((s) => typeof s.notes === 'string' && s.notes));
 
 console.log('\n— 表单里的四项真的进了上游请求 —');
-check('系统提示词写明了九种页型', /九种页面/.test(lastSystem) && /chart/.test(lastSystem));
+check('系统提示词写明了十种页型', /十种页面/.test(lastSystem) && /two-col/.test(lastSystem) && /chart/.test(lastSystem));
+check('提示词要求页型多变（相邻两页不重样）', /相邻两页不要是同一种页型/.test(lastSystem));
+check('提示词要求数据页克制（没有数据不要硬造表格图表）',
+  /没有数据就不要硬造/.test(lastSystem) && /会被降级成要点页/.test(lastSystem));
+check('提示词不许编数字', /没有依据的数字不要编/.test(lastSystem));
 check('目标听众进了提示词', /目标听众：管理层/.test(lastUser), lastUser);
 check('语气进了提示词', /语气：formal/.test(lastUser), lastUser);
 check('语言进了提示词', /语言：zh-Hans/.test(lastUser), lastUser);
 check('提示词里没有密钥', !lastSystem.includes(SECRET) && !lastUser.includes(SECRET));
 
-console.log('\n— 九种页型的丢弃也要说出来 —');
+console.log('\n— 十种页型的丢弃也要说出来 —');
 const kw = (k.warnings || []).join('\n');
 check('说了编造的页型', /timeline/.test(kw), kw);
 check('说了没标题的页被丢', /没有标题/.test(kw), kw);
@@ -480,6 +526,8 @@ check('说了两张卡降级成要点页', /降级/.test(kw), kw);
 check('说了数字超量只留前四个', /只保留前 4/.test(kw), kw);
 check('说了行与表头不等长', /不等长/.test(kw), kw);
 check('说了超长单元格被截断', /截断/.test(kw), kw);
+check('说了撑不起的数据页被降级', /撑不起/.test(kw), kw);
+check('说了少一栏的两栏页被降级', /只有 左栏/.test(kw), kw);
 
 console.log('\n— 画框跟着课件尺寸走 —');
 const big = await post({ topic: 'KINDS 大画布', pages: 13, theme: 'ink', size: { width: 1600, height: 900 } });

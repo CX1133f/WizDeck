@@ -130,14 +130,23 @@ node convert/cli.mjs deck.wizdeck.html --to pptx -o deck.pptx
 
 ### 生成词表
 
-桥只认 9 种页型，模型写错版式或写错字段名，那一页会被丢掉并在加载报告里说明原因：
+桥只认 10 种页型，模型写错版式或写错字段名，那一页会被丢掉并在加载报告里说明原因：
 
 | 页型 | 落位方式 | 出来是什么 |
 |---|---|---|
-| `cover` · `section` · `bullets` · `cards` · `quote` · `closing` | 内置版式 + 槽位 role | 文字元素，坐标由版式给 |
+| `cover` · `section` · `bullets` · `two-col` · `cards` · `quote` · `closing` | 内置版式 + 槽位 role | 文字元素，坐标由版式给 |
 | `stats` · `table` · `chart` | 显式画框（按课件尺寸缩放） | 数字组 / **真表格** / **真图表** |
 
 带图片的版式不在词表里：生成器没有图可给，宁可不出这个选项。
+
+**数据页要有成分，达不到就降级**：table 至少 3 列 3 行、chart 至少 3 个分类、
+stats 至少 2 个数字。达不到的**不出表格/图表页**——降级成要点页，内容转成文字
+一行一条保留下来（表里每一行都还在），加载报告会说明哪一页被降级了、为什么。
+这条门槛是为了挡住「不需要表格也硬出一张表」：一张 2 列 1 行的表看着就是个表格
+图标，内容却撑不起一张表。
+
+提示词那一侧同时在约束模型：先规划每页讲什么再选页型、相邻两页不重样、
+主题没有数据就不要硬造表格图表、没有依据的数字不要编。
 
 ---
 
@@ -185,6 +194,39 @@ legacy/        退役的旧 DOM 编辑器（见下）
 一个助手可以直接读一页 SVG 来知道这份课件长什么样，而不用猜模型。
 
 旧标识 `bento/slides` **不再被写出**；但作为**内嵌文档**被识别时会照常处理（旧文件嵌进新课件时，协作信息该剥的还是剥）。
+
+### 品牌资产
+
+`brand/` 是品牌资产的**唯一源**：
+
+| 资产 | 用途 |
+|---|---|
+| `wizdeck-logo.png` 1160×815 | 母版，透明底（无边框、无白底板） |
+| `wizdeck-logo.webp` 320×225 | 应用内嵌：About 面板 64px、启动闪屏 104px |
+| `wizdeck-mark.svg` / `wizdeck-icon.svg` | 扁平简化小标：顶栏 24px、启动屏 26px、favicon 32px |
+| `wizdeck-mark.png` / `app-icon.png` / `topbar-mark.png` / `embed-favicon.png` / `wizdeck-logo-{320,240,160}.png` | 规范尺寸备件，给对外场景用 |
+
+两个消费者互相不能 import：运行时读 `slides/src/brand.ts`，而静态页的 favicon 与闪屏住在
+`slides/index.html`（外壳包解析前就得画出来）。所以由**脚本搬运、由测试逐字断言**：
+
+```bash
+node scripts/sync-brand-assets.mjs          # 把 brand/ 注入 brand.ts + index.html
+node scripts/sync-brand-assets.mjs --check  # 只校验不写（CI 用）
+node scripts/test-brand.mjs                 # 53 条：单一事实源 / 色板 / 对比度 / 旧色零残留
+```
+
+改 logo 的流程：换 `brand/` 的资产 → `sync-brand-assets.mjs` → `test-brand.mjs` → `build-shell.mjs`。
+
+母版是从**原图重建**的（去掉白底与外框，色彩收敛到 TeacherWiz 的品牌蓝 #2F80ED + 暖橙 #F2994A），
+构建器与像素核验器随仓：
+
+```bash
+python scripts/build-brand-logo.py --src <原图>   # 重建 brand/ 里的全部位图资产
+python scripts/verify-brand-logo.py               # 逐像素核验
+```
+
+核验器量的是**像素**而不是脚本的自述：四角 alpha 必须为 0、可见边缘不得残留白地、
+离色像素占比 ≤ 0.05% 且饱和度都 < 0.5、蓝色均色相落在 H214 ±3、暖色落在 H28 ±3、蓝色明度跨度 ≥ 0.25（渐变没被压平）。
 
 ---
 

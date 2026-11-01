@@ -20,7 +20,7 @@ import {
   aiBlockHtml, fillAiBlock, fillAiDefault, readAiBlock, persistAiChoice,
 } from '../genform'
 import { docToContractSvgs } from '../svgexport'
-import { brandMarkSvg } from '../brand'
+import { brandLogoImg, brandMarkSvg } from '../brand'
 import type { InPlaceOutcome } from '../update'
 import { APP_VERSION, applyUpdate, applyUpdateInPlace, autoCheckEnabled, canUpdateInPlace, checkForUpdates, compareVersions, offlineEnabled, sandboxed, setAutoCheck, setOffline } from '../update'
 import { CHART_PRESETS } from '../charts'
@@ -4030,7 +4030,7 @@ export class Editor {
     const logoOpen = logoHref ? ` href="${logoHref}" target="_blank" rel="noopener"` : ''
     head.innerHTML =
       `<a class="ed-about-logo"${logoOpen}>` +
-      brandMarkSvg(30, 'ed-about-mark') +
+      brandLogoImg(64, 'ed-about-mark') +
       `<div><b>WizDeck</b><span>v${APP_VERSION} · format v${FORMAT_VERSION}</span></div>` +
       `</a>`
     if (logoHref) head.querySelector('a')?.setAttribute('title', t('Visit WizDeck (opens in a new tab)'))

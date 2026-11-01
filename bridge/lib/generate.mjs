@@ -46,10 +46,10 @@ export const LAYOUTS = [
 ];
 
 /**
- * 模型那一侧的九种页面（首屏工作台与 legacy Studio 同一套词表）。
+ * 模型那一侧的十种页面（首屏工作台与 legacy Studio 同一套词表）。
  * kind → 落地方式：layout 路线（文字页）或显式画框（数据页）。
  */
-export const KINDS = ['cover', 'section', 'bullets', 'cards', 'stats', 'table', 'chart', 'quote', 'closing'];
+export const KINDS = ['cover', 'section', 'bullets', 'two-col', 'cards', 'stats', 'table', 'chart', 'quote', 'closing'];
 
 /** 三套主题预设：落到 doc.theme 的 background/color/accent 三个槽。 */
 export const THEMES = {
@@ -72,6 +72,14 @@ const LIMIT = {
   statValue: 20, statLabel: 40, insight: 220, cell: 48,
 };
 const COUNT = { bullets: 6, cards: 3, stats: 4, columns: 6, rows: 8, categories: 8, series: 3 };
+
+/* 数据页的**成分门槛**：词表里写着「table 3-6 列 / 3-7 行、chart 3-8 个分类、
+   stats 2-4 个数字」，裁剪器就按这个数收。
+   为什么要有门槛：原来只拦「列 <2 或没有行」，模型给一张 2 列 1 行的表照样被
+   渲染成表格页——看上去就是个表格图标，内容却撑不起一张表。这就是「不需要
+   表格也硬出表格」。达不到成分的数据页不是表/图，是一段话：降级成要点页，
+   内容转成文字保留，不丢信息。 */
+const MIN = { tableCols: 3, tableRows: 3, chartCats: 3, stats: 2 };
 
 const SLOT_SET = new Set(Object.keys(LIMIT));
 const LAYOUT_SET = new Set(LAYOUTS.map((l) => l.id));
@@ -173,7 +181,7 @@ export function resolveAi(override) {
   return out;
 }
 
-/** 系统提示词。九种页面与各自的字段、上限都写在这里，裁剪器与它同源。 */
+/** 系统提示词。十种页面与各自的字段、上限都写在这里，裁剪器与它同源。 */
 export function systemPrompt() {
   return [
     '你在为 WizDeck 生成一份演示文稿。WizDeck 的文档是一段 JSON，你只写内容，',
@@ -190,32 +198,50 @@ export function systemPrompt() {
     '  "slides": [ { "kind": "cover", "title": "…", "subtitle": "…" } ]',
     '}',
     '',
-    '## 九种页面（kind 只能取这九个，字段照抄）',
+    '## 十种页面（kind 只能取这十个，字段照抄）',
     '1. cover    封面：{title, subtitle}',
     '2. section  章节页：{kicker, title}',
     '3. bullets  要点页：{title, bullets: [3-6 条字符串]}',
-    '4. cards    并列卡片：{title, cards: [恰好 3 张 {title, body}]}',
-    '5. stats    关键数字：{title, stats: [2-4 个 {value, label}], insight}',
-    '6. table    对比表格：{title, columns: [3-6 个表头], rows: [3-7 行，每行与表头等长]}',
-    '7. chart    数据图表：{title, chartType: "column"|"line"|"pie",',
+    '4. two-col  两栏对照：{title, left: 左栏一段文字, right: 右栏一段文字}',
+    '5. cards    并列卡片：{title, cards: [恰好 3 张 {title, body}]}',
+    '6. stats    关键数字：{title, stats: [2-4 个 {value, label}], insight}',
+    '7. table    对比表格：{title, columns: [3-6 个表头], rows: [3-7 行，每行与表头等长]}',
+    '8. chart    数据图表：{title, chartType: "column"|"line"|"pie",',
     '                       categories: [3-8 个], series: [1-3 个 {name, values: 与 categories 等长的数字}], insight}',
-    '8. quote    引用页：{text, attribution}',
-    '9. closing  结尾页：{title, subtitle}',
+    '9. quote    引用页：{text, attribution}',
+    '10. closing 结尾页：{title, subtitle}',
     '每页都可以再带 "notes"：这一页的讲稿，放映时演讲者看得见，不是页面文字的复读。',
     '',
     '## 规则',
-    '1. 结构：第一页 cover，最后一页 closing；章节之间用 section 过渡；',
-    '   有数字就给 stats 或 chart，有对照就给 table，三个并列概念给 cards，',
-    '   其余叙述给 bullets。全篇不要只用一种页面。',
-    '2. cards 恰好 3 张、table 每行与表头等长、chart 的 values 与 categories 等长——',
-    '   不齐的页会被整页丢弃。',
-    '3. 字数上限（超了会被截断）：title ≤ 14 个中文字 / 5 个英文词，一行放得下；',
+    '1. 先规划再写：先想清楚每一页要讲的那**一件事**，再为它挑页型。不要按',
+    '   cover → section → bullets → bullets → closing 这种固定顺序走。',
+    '2. 页型要多变：相邻两页不要是同一种页型；同一种页型最多连续出现两页；',
+    '   一份稿子至少用上四种页型。一份 9 页的稿子可以长这样（示范，不是模板）：',
+    '   cover → section → bullets → two-col → cards → stats → chart → quote → closing',
+    '3. 数据页要克制（最容易做错的一条）：',
+    '   · stats / table / chart 只在**主题本身自带一组可比数据**时才用。主题里',
+    '     没有数据就不要硬造——宁可整篇没有表格，也不要编一张表出来充数。',
+    '   · 叙述里出现一两个数字，写进 bullets 或 cards 就行，不必单独开一页。',
+    '   · table 至少 3 列 3 行、chart 至少 3 个分类、stats 至少 2 个数字；达不到',
+    '     这个成分的数据页会被降级成要点页（内容不会丢，但会失去表格的样子）。',
+    '   · 一份稿子里 stats + table + chart 合计不超过 3 页。',
+    '4. 每种页型什么时候用：',
+    '   · cover 封面 / closing 结尾 / section 章节过渡 / quote 一句值得停下来的话',
+    '   · bullets 一段叙述（3-6 条）',
+    '   · two-col 两条并行的内容：正反两面、做法与收益、现状与目标',
+    '   · cards 恰好三个并列的概念',
+    '   · stats 一组关键数字 / table 多个对象的横向对照 / chart 随时间或占比的变化',
+    '5. 结构：第一页 cover，最后一页 closing；篇幅够就用 section 分段。',
+    '6. 长度纪律：cards 恰好 3 张、table 每行与表头等长、chart 的 values 与',
+    '   categories 等长——不齐的页会被整页丢弃。',
+    '7. 字数上限（超了会被截断）：title ≤ 14 个中文字 / 5 个英文词，一行放得下；',
     '   subtitle ≤ 22 字；kicker ≤ 10 字；bullet ≤ 50 字；card body ≤ 70 字；',
-    '   quote ≤ 60 字；attribution ≤ 20 字；单元格 ≤ 16 字；stat value ≤ 8 字；insight ≤ 60 字。',
-    '4. bullets / card body 里可以用 markdown：**加粗** 标重点。不要写 HTML、不要写图片语法。',
-    '5. 内容要具体：给数字、给例子、给对比，不写「提升效率」「赋能业务」这类',
-    '   没有信息量的话。每一页单独拿出来也要能读懂。',
-    '6. 语言：跟主题一致；补充要求里另有指定的，以补充要求为准。',
+    '   quote ≤ 60 字；attribution ≤ 20 字；单元格 ≤ 16 字；stat value ≤ 8 字；',
+    '   insight ≤ 60 字；left / right ≤ 120 字。',
+    '8. bullets / card body 里可以用 markdown：**加粗** 标重点。不要写 HTML、不要写图片语法。',
+    '9. 内容要具体：给例子、给对比、给动作，不写「提升效率」「赋能业务」这类',
+    '   没有信息量的话。每一页单独拿出来也要能读懂。但**没有依据的数字不要编**。',
+    '10. 语言：跟主题一致；补充要求里另有指定的，以补充要求为准。',
   ].join('\n');
 }
 
@@ -305,6 +331,51 @@ const insightText = (s, sc, theme, y) => {
   return { type: 'text', ...sc.box(120, y, 1360, 48), md: insight, fontSize: sc.font(22), color: theme.muted, valign: 'middle' };
 };
 
+/**
+ * 数据页降级成要点页：够不着一张表的成分时，内容转成文字，一行一条。
+ * 内容不丢（表格的每一行都还在，只是变成了文字行），页型从「表格图标」
+ * 变回普通要点页。转不出内容就返回 null —— 那才真的丢页。
+ */
+function degradeToBullets(s, kind, warnings) {
+  const title = clip(s.title, LIMIT.title);
+  if (!title) return null;
+  const lines = [];
+  const pushInsight = () => {
+    const insight = clip(s.insight, LIMIT.insight);
+    if (insight) lines.push(`- ${insight}`);
+  };
+  if (kind === 'stats') {
+    for (const st of Array.isArray(s.stats) ? s.stats : []) {
+      const v = clip(st && st.value, LIMIT.statValue);
+      const l = clip(st && st.label, LIMIT.statLabel);
+      if (!v && !l) continue;
+      lines.push(v && l ? `- **${v}** ${l}` : `- ${v || l}`);
+    }
+    pushInsight();
+  } else if (kind === 'table') {
+    const cols = (Array.isArray(s.columns) ? s.columns : []).map((c) => clip(c, LIMIT.cell)).filter(Boolean);
+    for (const row of Array.isArray(s.rows) ? s.rows : []) {
+      if (!Array.isArray(row) || row.length !== cols.length) continue;
+      const cells = row.map((c) => clip(c, LIMIT.cell)).filter((c) => c !== '');
+      if (!cells.length) continue;
+      lines.push(`- **${cells[0]}**${cells.length > 1 ? '：' + cells.slice(1).join(' · ') : ''}`);
+    }
+    pushInsight();
+  } else if (kind === 'chart') {
+    const cats = (Array.isArray(s.categories) ? s.categories : []).map((c) => clip(c, LIMIT.cell)).filter(Boolean);
+    const series = (Array.isArray(s.series) ? s.series : []).filter((v) => v && Array.isArray(v.values));
+    if (series[0]) {
+      cats.forEach((c, i) => {
+        const n = Number(series[0].values[i]);
+        lines.push(`- **${c}**：${Number.isFinite(n) ? n : 0}`);
+      });
+    }
+    pushInsight();
+  }
+  if (!lines.length) return null;
+  return layoutSlide('layout-title-content', { title, body: lines.join('\n') }, warnings, kind);
+}
+
 /** stats：一排最多四个大数字。值是强调色，标签是次级色。 */
 function statsSlide(s, sc, theme, warnings) {
   const head = headTexts(s, sc, theme, warnings, 'stats');
@@ -317,6 +388,10 @@ function statsSlide(s, sc, theme, warnings) {
   if (stats.length > COUNT.stats) {
     warnings.push(`stats 页给了 ${stats.length} 个数字，只保留前 ${COUNT.stats} 个`);
     stats = stats.slice(0, COUNT.stats);
+  }
+  if (stats.length < MIN.stats) {
+    warnings.push(`stats 页只有 ${stats.length} 个数字，撑不起一页关键数字，已降级为要点页`);
+    return degradeToBullets(s, 'stats', warnings);
   }
   const elements = [...head];
   const gap = 40;
@@ -364,6 +439,11 @@ function tableSlide(s, sc, theme, warnings) {
     if (String(c == null ? '' : c).trim().length > LIMIT.cell) warnings.push(`table 单元格超出 ${LIMIT.cell} 字，已截断`);
     return v;
   }));
+  // 成分门槛（与词表同数）：不够一张表的，不出表格页，改成要点页。
+  if (columns.length < MIN.tableCols || clipped.length < MIN.tableRows) {
+    warnings.push(`table 页只有 ${columns.length} 列 × ${clipped.length} 行，撑不起一张表，已降级为要点页`);
+    return degradeToBullets(s, 'table', warnings);
+  }
   const top = s.subtitle ? 232 : 200;
   const elements = [...head, {
     type: 'table',
@@ -393,6 +473,11 @@ function chartSlide(s, sc, theme, warnings) {
   if (series.length > COUNT.series) {
     warnings.push(`chart 页给了 ${series.length} 个系列，只保留前 ${COUNT.series} 个`);
     series = series.slice(0, COUNT.series);
+  }
+  // 成分门槛（与词表同数）：两个分类的饼图不是图表，改成要点页。
+  if (categories.length < MIN.chartCats) {
+    warnings.push(`chart 页只有 ${categories.length} 个分类，撑不起一张图，已降级为要点页`);
+    return degradeToBullets(s, 'chart', warnings);
   }
   const nums = series.map((se) => {
     const vals = se.values.slice(0, categories.length).map((v) => {
@@ -476,6 +561,19 @@ function textKindSlide(kind, s, warnings, topic) {
         bullets = bullets.slice(0, COUNT.bullets);
       }
       return layoutSlide('layout-title-content', { title, body: bullets.map((b) => `- ${b}`).join('\n') }, warnings, kind);
+    }
+    case 'two-col': {
+      const title = needTitle(s, warnings, kind);
+      if (!title) return null;
+      const left = clip(s.left, LIMIT.left);
+      const right = clip(s.right, LIMIT.right);
+      if (!left || !right) {
+        // 两栏页少一栏就是半页空白：把还在的那栏变成要点页，不出空栏。
+        const only = left || right;
+        warnings.push(`two-col 页只有 ${left ? '左' : '右'}栏，已降级为要点页`);
+        return layoutSlide('layout-title-content', { title, body: only }, warnings, kind);
+      }
+      return layoutSlide('layout-two-col', { title, left, right }, warnings, kind);
     }
     case 'cards': {
       const title = needTitle(s, warnings, kind);

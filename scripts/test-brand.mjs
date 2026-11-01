@@ -57,6 +57,23 @@ const brandModule = await import('file:///' + path.join(SRC, 'brand.ts').replace
 check('brand.ts 存在且导出标记', typeof brandModule.BRAND_MARK === 'string' && brandModule.BRAND_MARK.length > 100);
 check('brand.ts 导出图标', typeof brandModule.BRAND_ICON === 'string' && brandModule.BRAND_ICON.length > 100);
 check('brand.ts 导出 favicon URI', typeof brandModule.BRAND_ICON_URI === 'string' && brandModule.BRAND_ICON_URI.startsWith('data:image/svg+xml,'));
+check('brand.ts 导出主标记（插画）URI', typeof brandModule.BRAND_LOGO_URI === 'string' && brandModule.BRAND_LOGO_URI.startsWith('data:image/webp;base64,'));
+
+/* 简化小标是主标记的降级版本，16-32px 靠它。它必须和主标记同一套视觉语言：
+   品牌蓝的窗口 + 白色卡片 + 暖橙的星芒与缎带。 */
+check('简化小标用了品牌蓝', brandModule.BRAND_MARK.includes('#2F80ED'));
+check('简化小标用了暖橙', brandModule.BRAND_MARK.includes('#F2994A'));
+check('简化小标用了白色卡片', brandModule.BRAND_MARK.includes('#FFFFFF'));
+check('简化小标没有旧的 coral', !/#ff9e8a/i.test(brandModule.BRAND_MARK));
+check('favicon 用了品牌蓝', brandModule.BRAND_ICON.includes('#2F80ED'));
+check('favicon 用了暖橙', brandModule.BRAND_ICON.includes('#F2994A'));
+check('favicon 没有旧的 coral', !/#ff9e8a/i.test(brandModule.BRAND_ICON));
+
+/* 资产本体在 brand/ —— 同步脚本从那里读，改 logo 的入口。 */
+const BRAND_DIR = path.join(ROOT, 'brand');
+for (const f of ['wizdeck-mark.svg', 'wizdeck-icon.svg', 'wizdeck-logo.webp', 'wizdeck-logo.png', 'wizdeck-mark.png']) {
+  check('brand/' + f + ' 存在', fs.existsSync(path.join(BRAND_DIR, f)));
+}
 
 const indexHtml = fs.readFileSync(path.join(SLIDES, 'index.html'), 'utf8');
 const faviconMatch = /<link rel="icon" href="([^"]+)"/.exec(indexHtml);
@@ -184,22 +201,20 @@ console.log('\n— 启动闪屏 —');
 const splashMatch = /<div class="bs-mark">([\s\S]*?)<\/div>/.exec(indexHtml);
 check('闪屏有标记', !!splashMatch);
 if (splashMatch) {
-  const svg = /<svg[\s\S]*?<\/svg>/.exec(splashMatch[1]);
-  check('闪屏用内联 SVG 画标记', !!svg);
-  if (svg) {
-    /* 闪屏不能 import brand.ts（那时模块还没跑），所以它内联了一份。
-       这里逐条核对它与事实源一致：少一条路径，闪屏就会缺一块。
-       只数图元（rect/path/circle），<svg> 外壳不算图元。 */
-    const shapes = (s) => (s.match(/<(rect|path|circle)\b[^>]*>/g) || []).length;
-    const iconPaths = shapes(brandModule.BRAND_ICON);
-    const splashPaths = shapes(svg[0]);
-    check('闪屏与 brand.ts 的图元数一致', iconPaths === splashPaths, iconPaths + ' vs ' + splashPaths);
-    /* 逐个图元比对（归一化空白后）——个数对但形状不同也要红。 */
-    const norm = (s) => (s.match(/<(rect|path|circle)\b[^>]*>/g) || []).map((x) => x.replace(/\s+/g, ' ')).join('\n');
-    check('闪屏与 brand.ts 的图元逐个相同', norm(svg[0]) === norm(brandModule.BRAND_ICON));
-    check('闪屏用了品牌蓝', svg[0].includes('#2F80ED'));
-    check('闪屏用了暖橙', svg[0].includes('#F2994A'));
-    check('闪屏没有旧的 coral', !/#ff9e8a/i.test(svg[0]));
+  /* 闪屏画的是主标记（那幅插画），不是简化小标。它是位图，所以这里不比
+     图元个数，而是比那张图的 data URI 与事实源逐字相同 —— 闪屏不能 import
+     brand.ts（那时模块还没跑），所以它内联了一份，抄错了就会闪出旧图。 */
+  const img = /<img[^>]+src="([^"]+)"/.exec(splashMatch[1]);
+  check('闪屏用内联图片画主标记', !!img);
+  if (img) {
+    check(
+      '闪屏的主标记与 brand.ts 逐字一致（防漂移）',
+      img[1] === brandModule.BRAND_LOGO_URI,
+      img[1] ? ('长度 ' + img[1].length + ' vs ' + brandModule.BRAND_LOGO_URI.length) : 'no img',
+    );
+    check('闪屏主标记是透明底的 WebP（无边框、无白底板）', img[1].startsWith('data:image/webp;base64,'));
+    /* 尺寸写死：闪屏画之前不能没有固有尺寸，否则会先塌成 0 再撑开。 */
+    check('闪屏主标记写死了宽高', /<img[^>]+width="\d+"[^>]+height="\d+"/.test(splashMatch[1]));
   }
 }
 check('闪屏文字是品牌蓝 + 暖橙', /\.bs-word b\{color:#F2994A/.test(indexHtml));

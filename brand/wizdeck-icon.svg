@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="WizDeck">
+  <!-- favicon 版：去掉后层玻璃纸。标签栏是白底，半透明浅蓝会糊成一团灰影；
+       窗口本身自带品牌蓝底，白卡片压在蓝上，16px 也读得出「窗口 + 星芒 + 缎带」。 -->
+  <!-- 橙色星芒 -->
+  <path d="M6 1.1Q6 5 9.9 5Q6 5 6 8.9Q6 5 2.1 5Q6 5 6 1.1Z" fill="#F2994A"/>
+  <!-- 浏览器窗口 -->
+  <rect x="6.4" y="8.4" width="20.6" height="16.4" rx="3.2" fill="#2F80ED"/>
+  <!-- 白色卡片 -->
+  <rect x="9.2" y="12.6" width="15" height="9.6" rx="1.6" fill="#FFFFFF"/>
+  <!-- 橙色缎带 -->
+  <path d="M1.4 26.6c4.8 1.6 8.6 0.4 11.4-3 2.6-3.2 6.6-4.4 11.6-3.4" fill="none" stroke="#F2994A" stroke-width="3" stroke-linecap="round"/>
+</svg>
