@@ -34,6 +34,7 @@ const GROUPS = [
   { name: '生成入口（两阶段 + 原生回读 + 网页配置）', cmd: ['scripts/test-generate.mjs'] },
   { name: '生成按钮（真点一次）', cmd: ['scripts/test-generate-ui.mjs'] },
   { name: '设计契约（模型写 SVG → ppt-master 编译 → 回读）', cmd: ['scripts/test-design.mjs'] },
+  { name: '设计契约的强制执行（越界回喂）', cmd: ['scripts/test-theme.mjs'] },
 ]
 
 const results = []

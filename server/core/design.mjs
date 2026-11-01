@@ -16,6 +16,8 @@
    踩的那几条 —— 每条都对应一次真实的编译拒绝或 §1/§4.3 的原文规定。
    ========================================================================== */
 import { AppError } from './errors.mjs'
+import { THEMES } from './build-deck.mjs'
+import { auditSvg, buildContract, contractLines, inventorySvg } from './theme.mjs'
 
 /** 默认画布：与 compile_svg.py 的 expected_viewbox 对齐（1920×1080）。 */
 export const DEFAULT_SIZE = { width: 1920, height: 1080 }
@@ -25,11 +27,14 @@ export const DEFAULT_SIZE = { width: 1920, height: 1080 }
  * §1.0 / §4.3 = vendor references/shared-standards-core.md 的章节号。
  * 实测 = 本仓库跑 compile_svg.py 时被拒的真实报错。
  */
-export function contractPrompt(size) {
+export function contractPrompt(size, contract) {
   const { width, height } = size
   return [
     `你是一名演示版面设计师。为给定的一页产出**一份完整、可独立解析的 SVG**，画布 ${width}×${height}。`,
     `只输出 SVG 本身：不要 markdown 代码围栏，不要解释文字，不要 <html>/<body> 包裹。`,
+    ``,
+    `## 本次课件的设计契约（先照它做，再谈你的发挥）`,
+    contract ? contractLines(contract) : '（本次没有预设契约，请自行保持全篇一致）',
     ``,
     `## 必须（违反即编译失败）`,
     `1. 根元素：\`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">\``,
@@ -57,7 +62,7 @@ export function contractPrompt(size) {
 }
 
 /** 每页的用户提示：只给这一页要说什么 + 全页大纲（供衔接），避免一次输出过长。 */
-export function pagePrompt({ topic, title, outline, index, size, theme }) {
+export function pagePrompt({ topic, title, outline, index, size, theme, kind, previous }) {
   const page = outline[index] || {}
   const plan = outline
     .map((o, i) => `${i === index ? '▶' : ' '} ${i + 1}. ${o.title || o.name || ''}`)
@@ -69,12 +74,14 @@ export function pagePrompt({ topic, title, outline, index, size, theme }) {
     ``,
     `请产出第 ${index + 1} 页的 SVG。`,
     `页标题：${page.title || page.name || ''}`,
+    kind ? `本页页型：**${kind}**（页型决定这一页怎么摆：封面要有主视觉，要点页要能一眼扫完，对比页要左右分明）` : '',
     page.purpose ? `本页要说明：${page.purpose}` : '',
     Array.isArray(page.bullets) && page.bullets.length
       ? `要点（可增删合并，但要覆盖）：\n${page.bullets.map((b) => `  - ${typeof b === 'string' ? b : b.text || ''}`).join('\n')}`
       : '',
     page.note ? `演讲备注（不必画进图里）：${page.note}` : '',
     theme ? `配色基调：${theme}` : '',
+    previous ? `上一页已经用了这些颜色与字号，请保持同一套（不要换色）：${previous}` : '',
     `画布 ${size.width}×${size.height}。只输出这一页的 SVG。`,
   ].filter(Boolean).join('\n')
 }
@@ -183,6 +190,18 @@ function safeName(s, fallback) {
   return cleaned || fallback
 }
 
+/** 把「越界」翻译成一句能照着改的话（给模型回喂用）。 */
+function softErrors(off) {
+  const out = []
+  for (const c of off.colors || []) {
+    out.push(`颜色 ${c.value} 不在色板里，请改用 ${c.nearest || '色板里的某个值'}`)
+  }
+  for (const s of off.sizes || []) {
+    out.push(`字号 ${s.value}px 不在字号阶梯里，请改用 ${s.nearest || '阶梯里的某一档'}px`)
+  }
+  return out
+}
+
 /**
  * @param {{native: object, convert: {ok:boolean, mod?:object, error?:string}}} deps
  */
@@ -211,7 +230,13 @@ export function createDesigner(deps) {
     /* 每页的上游超时单独给。默认 300 秒是 ai.mjs 的通用值，对「写一整页 SVG」
        这种长输出太紧 —— 实测一次真实调用正好卡在这条线上（超过 300 秒没有响应）。 */
     const pageTimeoutMs = Number.isFinite(input.timeoutMs) ? input.timeoutMs : 600_000
-    const system = contractPrompt(size)
+    /* 设计契约：主题预设 + 大纲 → 色板 / 字号阶梯 / 每页页型。
+       契约比没有契约好，哪怕它不完美 —— ppt-master 的样板就是靠一份这样的约束
+       把 12 种颜色和 71 个逻辑分组管住的。 */
+    const themeKey = String(input.theme || 'brand')
+    const themePreset = THEMES[themeKey] || THEMES.brand
+    const contract = input.contract || buildContract({ theme: themePreset, outline, height: size.height })
+    const system = contractPrompt(size, contract)
     const pages = []
     const failures = []
     let usage = { promptTokens: 0, completionTokens: 0 }
@@ -224,11 +249,14 @@ export function createDesigner(deps) {
     }
     emit({ type: 'stage', stage: 'design', pages: outline.length })
 
+    let previous = ''
     for (let i = 0; i < outline.length; i++) {
+      const kind = (outline[i] && outline[i].kind) || (contract.kinds && contract.kinds[i]) || ''
       const messages = [{ role: 'system', content: system }]
-      messages.push({ role: 'user', content: pagePrompt({ topic: input.topic, outline, index: i, size, theme: input.theme }) })
+      messages.push({ role: 'user', content: pagePrompt({ topic: input.topic, outline, index: i, size, theme: input.theme, kind, previous }) })
 
       let svg = ''
+      let soft = []
       let verdict = { ok: false, errors: ['未产出'], warnings: [] }
       const t0 = Date.now()
       emit({ type: 'page-start', index: i, title: outline[i].title || '' })
@@ -254,16 +282,30 @@ export function createDesigner(deps) {
         } catch (e) {
           verdict = { ok: false, errors: [e.message || String(e)], warnings: [] }
         }
-        if (parsed) verdict = validateSvg(parsed, size)
-        if (verdict.ok) { svg = parsed; break }
-        emit({ type: 'page-invalid', index: i, attempt, errors: verdict.errors })
+        if (parsed) {
+          verdict = validateSvg(parsed, size)
+          if (verdict.ok) {
+            /* 契约是「会被打回」的约束，不是建议：越界的颜色与字号也要回喂给模型改。
+               硬错（编译不过）与软错（越界）分开处理 —— 硬错这页不能用，软错只是
+               不一致，最后一轮仍不改就接受并记账：丢一页内容比多一种颜色严重。 */
+            const off = auditSvg(parsed, contract)
+            if (off.offCount) soft = softErrors(off)
+          }
+        }
+        if (verdict.ok && !soft.length) { svg = parsed; break }
+        const problems = [...verdict.errors, ...soft]
+        emit({ type: 'page-invalid', index: i, attempt, errors: problems })
         /* 把具体原因回喂：这是省掉「整页重做」的关键，也是唯一能让模型学会本页约束的方式 */
         messages.push({ role: 'assistant', content: parsed || '' })
         messages.push({
           role: 'user',
-          content: `这份 SVG 没有通过编译前校验，请**只修这些问题**后重新输出完整 SVG（仍然只输出 SVG 本身）：\n- ${verdict.errors.join('\n- ')}`,
+          content: `这份 SVG 没有通过检查，请**只修这些问题**后重新输出完整 SVG（仍然只输出 SVG 本身）：\n- ${problems.join('\n- ')}`,
         })
         svg = parsed || ''
+        if (attempt === retries) {
+          if (verdict.errors.length) verdict = { ok: false, errors: verdict.errors, warnings: [] }
+          else { verdict = { ok: true, errors: [], warnings: [...verdict.warnings, ...soft] }; svg = parsed || '' }
+        }
       }
 
       if (!verdict.ok) {
@@ -279,6 +321,11 @@ export function createDesigner(deps) {
       })
       emit({ type: 'page-ok', index: i, warnings: verdict.warnings, ms: Date.now() - t0 })
       if (input.onPage) input.onPage({ index: i, ok: true, warnings: verdict.warnings, ms: Date.now() - t0 })
+      /* 跨页连贯性：把这一页真正落定的颜色与字号告诉下一页。
+         契约锁住了「允许什么」，这一句锁住「上一页用了什么」—— 两件事不同。 */
+      const used = inventorySvg(svg)
+      previous = `颜色 ${used.colors.slice(0, 3).map((c) => c.hex).join(' ')}；` +
+        `字号 ${used.sizes.slice(0, 3).map((s) => `${s.px}px`).join(' ')}`
     }
 
     if (!pages.length) {

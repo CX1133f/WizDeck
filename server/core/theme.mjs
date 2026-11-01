@@ -1,0 +1,221 @@
+/* ============================================================================
+   server/core/theme.mjs — 设计契约：这份课件只准用这些值
+   ----------------------------------------------------------------------------
+   对应 ppt-master 的 spec_lock。区别在于时机：ppt-master 在**生成时**就把取值
+   范围锁死，模型在系统内发挥；这里补的是同一件事 —— 生成前给出一份契约
+   （色板 / 字号阶梯 / 每页页型），生成后审计并把越界值回喂给模型改写。
+
+   为什么非做不可（实测，不是推演）：
+     · 一份外部生成的 6 页课件用了 19 种颜色 / 16 档字号 —— 同一页的卡片顶边
+       甚至有 2~3 种强调色，纯属随手写。
+     · ppt-master 的样板是 12 种颜色 / 19 档字号，而且有 **71 个逻辑分组**、
+       **20 条 custGeom**、**25 处矢量渐变**。后三项不是导出器的差异，是页面里
+       本来就有 —— 它们来自「逐页手写的 SVG」。
+   所以：契约锁住「用什么值」，页型与分组锁住「怎么摆」，两者都进提示词。
+   ========================================================================== */
+
+/** 契约里允许几种颜色（背景 / 文字 / 主色 / 次要色 / 深面 / 暖橙强调）。 */
+export const PALETTE_SIZE = 6
+/** 契约里允许几档字号。 */
+export const SCALE_SIZE = 5
+
+/* ── 颜色工具（服务端没有 DOM 侧的 util，这里自带一份最小实现）─────────── */
+
+const NAMED = {
+  white: '#ffffff', black: '#000000', red: '#ff0000', green: '#008000',
+  blue: '#0000ff', gray: '#808080', grey: '#808080', silver: '#c0c0c0',
+  orange: '#ffa500', navy: '#000080', teal: '#008080', yellow: '#ffff00',
+  purple: '#800080', pink: '#ffc0cb', brown: '#a52a2a', lime: '#00ff00',
+  maroon: '#800000', olive: '#808000', aqua: '#00ffff', fuchsia: '#ff00ff',
+}
+
+/** → {r,g,b,a}；认不出来返回 null。 */
+export function parseColor(input) {
+  if (!input) return null
+  const s = String(input).trim().toLowerCase()
+  if (!s || s === 'none') return null
+  if (s === 'transparent') return { r: 0, g: 0, b: 0, a: 0 }
+  if (NAMED[s]) return parseColor(NAMED[s])
+  if (s[0] === '#') {
+    let h = s.slice(1)
+    if (h.length === 3 || h.length === 4) h = h.split('').map((c) => c + c).join('')
+    if (h.length !== 6 && h.length !== 8) return null
+    const n = parseInt(h.slice(0, 6), 16)
+    if (Number.isNaN(n)) return null
+    const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1
+    return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a }
+  }
+  const m = s.match(/^(?:rgb|rgba|hsl|hsla)\(([^)]*)\)$/)
+  if (!m) return null
+  const parts = m[1].split(/[,\s/]+/).filter((x) => x !== '')
+  if (parts.length < 3) return null
+  const ch = (v) => {
+    v = String(v).trim()
+    if (v.slice(-1) === '%') return Math.round((parseFloat(v) / 100) * 255)
+    return parseInt(v, 10)
+  }
+  if (/^hsl/.test(s)) {
+    const hh = parseFloat(parts[0]) / 360, ss = parseFloat(parts[1]) / 100, ll = parseFloat(parts[2]) / 100
+    if ([hh, ss, ll].some((v) => Number.isNaN(v))) return null
+    const aa = parts.length > 3 ? (String(parts[3]).endsWith('%') ? parseFloat(parts[3]) / 100 : parseFloat(parts[3])) : 1
+    return { ...hslToRgb(hh, ss, ll), a: Number.isNaN(aa) ? 1 : aa }
+  }
+  const r = ch(parts[0]), g = ch(parts[1]), b = ch(parts[2])
+  if ([r, g, b].some((v) => Number.isNaN(v))) return null
+  const al = parts.length > 3 ? (String(parts[3]).endsWith('%') ? parseFloat(parts[3]) / 100 : parseFloat(parts[3])) : 1
+  return { r: Math.max(0, Math.min(255, r)), g: Math.max(0, Math.min(255, g)), b: Math.max(0, Math.min(255, b)), a: Number.isNaN(al) ? 1 : al }
+}
+
+function hslToRgb(h, s, l) {
+  const f = (n) => {
+    const k = (n + h * 12) % 12
+    const a = s * Math.min(l, 1 - l)
+    return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))))
+  }
+  return { r: f(0), g: f(8), b: f(4) }
+}
+
+export function toHex(c) {
+  if (!c) return ''
+  const h = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')
+  return `#${h(c.r)}${h(c.g)}${h(c.b)}`
+}
+
+/** redmean 加权距离：比欧氏距离贴近人眼，0~441。 */
+export function colorDistance(a, b) {
+  if (!a || !b) return Infinity
+  const rm = (a.r + b.r) / 2
+  const dr = a.r - b.r, dg = a.g - b.g, db = a.b - b.b
+  const t = (2 + rm / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rm) / 256) * db * db
+  return Math.sqrt(Math.max(0, t / 2))
+}
+
+/* ── 契约 ──────────────────────────────────────────────────────────────── */
+
+/**
+ * 字号阶梯。正文不小于画布高的 2.4%（实测 22px 正文在 1920 宽的画布上只有
+ * 13pt，是「廉价感」的直接来源），往上按 ~1.55 倍递进到展示级。
+ */
+export function typeScale(height, opts = {}) {
+  const body = Math.round(height * (opts.bodyRatio || 0.024))
+  const steps = [1, 1.55, 2.4, 3.7, 5.7]
+  return steps.map((k) => Math.round(body * k))
+}
+
+/**
+ * 由主题预设 + 大纲生成一份设计契约。
+ * @param {{theme: object, outline: Array, height: number, kinds?: string[]}} input
+ */
+export function buildContract(input) {
+  const theme = input.theme || {}
+  const colors = []
+  const push = (hex) => {
+    const c = parseColor(hex)
+    if (!c) return
+    const h = toHex(c)
+    if (!colors.includes(h)) colors.push(h)
+  }
+  push(theme.background)
+  push(theme.color)
+  push(theme.accent)
+  push(theme.muted)
+  push(theme.surface)
+  push('#F2994A')                      /* 品牌暖橙：与主蓝配对的强调色 */
+  return {
+    colors: colors.slice(0, PALETTE_SIZE),
+    sizes: typeScale(input.height || 1080),
+    kinds: (input.outline || []).map((p, i) => (p && p.kind) || (i === 0 ? 'cover' : 'bullets')),
+    theme: theme.name || '',
+  }
+}
+
+/* ── 页面清点与审计 ────────────────────────────────────────────────────── */
+
+const FILL_RE = /(?:fill|stroke|stop-color)\s*=\s*"([^"]+)"/gi
+const FONT_RE = /font-size\s*=\s*"(\d+(?:\.\d+)?)"/gi
+const FONT_STYLE_RE = /font-size\s*:\s*(\d+(?:\.\d+)?)px/gi
+
+/** 一页 SVG 里实际用了哪些颜色与字号。 */
+export function inventorySvg(svg) {
+  const text = String(svg || '')
+  const colors = new Map()
+  const sizes = new Map()
+  let m
+  FILL_RE.lastIndex = 0
+  while ((m = FILL_RE.exec(text))) {
+    const c = parseColor(m[1])
+    if (!c || c.a < 0.995) continue        /* 半透明遮罩不参与一致性 */
+    const h = toHex(c)
+    colors.set(h, (colors.get(h) || 0) + 1)
+  }
+  FONT_RE.lastIndex = 0
+  while ((m = FONT_RE.exec(text))) {
+    const px = Math.round(parseFloat(m[1]))
+    sizes.set(px, (sizes.get(px) || 0) + 1)
+  }
+  FONT_STYLE_RE.lastIndex = 0
+  while ((m = FONT_STYLE_RE.exec(text))) {
+    const px = Math.round(parseFloat(m[1]))
+    sizes.set(px, (sizes.get(px) || 0) + 1)
+  }
+  return { colors: [...colors.entries()].map(([hex, count]) => ({ hex, count })), sizes: [...sizes.entries()].map(([px, count]) => ({ px, count })) }
+}
+
+/** 契约里最接近这个颜色的是哪个。 */
+export function nearestColor(hex, palette) {
+  const c = parseColor(hex)
+  let best = null
+  let bestD = Infinity
+  for (const v of palette || []) {
+    const d = colorDistance(c, parseColor(v))
+    if (d < bestD) { bestD = d; best = v }
+  }
+  return { value: best, distance: bestD }
+}
+
+/**
+ * 审一页 SVG 有没有超出契约。
+ * 返回的每一项都带「最近该用的值」，可以直接回喂给模型让它自己改 —— 这比事后
+ * 统一替换安全：模型知道自己在哪越界了，能把那个元素改成合适的颜色，而不是
+ * 被机械地替换成另一个可能不合适的颜色。
+ */
+export function auditSvg(svg, contract, opts = {}) {
+  const colorTol = opts.colorTolerance === undefined ? 26 : opts.colorTolerance
+  const sizeTol = opts.sizeTolerance === undefined ? 0.16 : opts.sizeTolerance
+  const inv = inventorySvg(svg)
+  const out = { colors: [], sizes: [], offCount: 0 }
+  for (const c of inv.colors) {
+    if ((contract.colors || []).includes(c.hex)) continue
+    const n = nearestColor(c.hex, contract.colors || [])
+    const close = n.distance <= colorTol
+    out.colors.push({ value: c.hex, count: c.count, nearest: n.value, distance: Math.round(n.distance * 10) / 10, close })
+    out.offCount += c.count
+  }
+  for (const s of inv.sizes) {
+    if ((contract.sizes || []).includes(s.px)) continue
+    let best = null, bestD = Infinity
+    for (const v of contract.sizes || []) {
+      const d = Math.abs(v - s.px) / Math.max(v, s.px)
+      if (d < bestD) { bestD = d; best = v }
+    }
+    const close = bestD <= sizeTol
+    out.sizes.push({ value: s.px, count: s.count, nearest: best, ratio: Math.round(bestD * 1000) / 10, close })
+    out.offCount += s.count
+  }
+  return out
+}
+
+/** 把契约写成给模型看的几行字。 */
+export function contractLines(contract) {
+  const lines = []
+  if (contract.colors && contract.colors.length) {
+    lines.push(`本次课件的色板（只用这些，不要引入别的颜色）：${contract.colors.join(' ')}`)
+  }
+  if (contract.sizes && contract.sizes.length) {
+    lines.push(`字号阶梯（只用这几档，正文取第二档）：${contract.sizes.join(' / ')} px`)
+  }
+  if (contract.kinds && contract.kinds.length) {
+    lines.push(`每页的页型（决定这一页怎么排）：${contract.kinds.map((k, i) => `${i + 1}.${k}`).join('  ')}`)
+  }
+  return lines.join('\n')
+}
