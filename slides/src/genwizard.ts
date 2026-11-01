@@ -282,7 +282,7 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
           `<button type="button" class="wd-gen-back">${t('改材料，重新总结')}</button>` +
         `</div>` +
         `<div class="ed-generr"></div>` +
-        `<label class="wd-gen-mode"><input type="checkbox" class="wd-gen-designmode" checked> ${t('用模型设计版面（更慢，但版面由模型判断）')}</label>` +
+        `<label class="wd-gen-mode"><input type="checkbox" class="wd-gen-designmode"${hasDataPages(r.outline) ? '' : ' checked'}> ${t('用模型设计版面（视觉优先；含表格/图表的稿子默认走模板路线，保住真表格真图表）')}</label>` +
         `<div class="wd-gen-log" hidden></div>` +
         `<div class="wd-gen-actions">` +
           `<button type="button" class="wd-gen-build ed-primary"${canNative() ? '' : ' disabled'}>${t('生成原生 PPT')}</button>` +
@@ -498,6 +498,13 @@ function appendDesignLog(host: HTMLElement | null, ev: DesignEvent): void {
   row.textContent = text
   host.appendChild(row)
   host.scrollTop = host.scrollHeight
+}
+
+/** 这份稿子要不要走模板路线：含表格 / 图表 / 数字页时，模板路线能出**真表格、真图表**
+    （设计路线产出的是 SVG 派生的形状，没有这些语义元素），所以默认交给模板路线；
+    纯文字稿子才默认走设计路线（视觉优先）。用户可以随时改。 */
+function hasDataPages(outline: { kind?: string }[] | undefined): boolean {
+  return !!(outline || []).some((p) => /^(table|chart|stats|timeline)$/.test(String(p && p.kind)))
 }
 
 function themeChip(id: GenTheme, active: boolean): string {

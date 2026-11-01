@@ -43,7 +43,7 @@ const contract = buildContract({
 check('★ 契约含 6 个颜色', contract.colors.length === 6, JSON.stringify(contract.colors))
 check('★ 契约含 5 档字号', contract.sizes.length === 5, JSON.stringify(contract.sizes))
 check('★ 每页都有页型', contract.kinds.length === 2 && contract.kinds[0] === 'cover', JSON.stringify(contract.kinds))
-check('契约色板含主色', contract.colors.includes('#2f80ed'), JSON.stringify(contract.colors))
+check('契约色板含主色（大小写不敏感）', contract.colors.map((c) => c.toLowerCase()).includes('#2f80ed'), JSON.stringify(contract.colors))
 check('契约文案有三行', contractLines(contract).split('\n').length === 3, contractLines(contract))
 
 console.log('\n[4] 页面清点与审计')
@@ -79,7 +79,7 @@ if (convert.ok) {
       }
     },
   }
-  const designer = createDesigner({ native, convert })
+  const designer = createDesigner({ native, convert, root: process.cwd() })
   let out = null
   let err = null
   try {
@@ -95,10 +95,59 @@ if (convert.ok) {
   check('★ 页面最终被接受', !!out && out.slides === 1, err ? String(err.message) : 'no out')
   if (out) {
     const used = inventorySvg(out.pages[0].svg)
-    check('★ 产物的颜色在契约内', used.colors.every((c) => contract.colors.includes(c.hex)), JSON.stringify(used.colors))
+    check('★ 产物的颜色在契约内', used.colors.every((c) => contract.colors.map((x) => x.toLowerCase()).includes(c.hex.toLowerCase())), JSON.stringify(used.colors))
     check('★ 产物的字号在阶梯内', used.sizes.every((s) => contract.sizes.includes(s.px)), JSON.stringify(used.sizes))
     check('回读出的文档仍带真文本', (out.doc.slides[0].elements || []).some((e) => e.type === 'text'))
   }
+}
+
+console.log('\n[6] vendor 检查器的判定会被回喂（编译器同一套判定）')
+/* 手写校验器测不到文本溢出、字面几何长度、组透明度这些；生成物最后要过的就是
+   编译器，所以每页必须先过 vendor 的 svg_quality_checker.py。
+   桩模型第一次给出「两个根组 bounds 重叠」的页 —— 契约层面完全合规（颜色字号都在
+   契约内），只有检查器会拦下来。期望：判 page-invalid、回喂原文、第二次改对。 */
+{
+  const convert6 = await loadConvert({ root: process.cwd(), tmpDir: 'tmp/test-theme-qc' })
+  const native6 = createNative({ root: process.cwd(), workDir: 'tmp/test-theme-work-qc' })
+  const designer2 = createDesigner({ native: native6, convert: convert6, root: process.cwd() })
+  let call2 = 0
+  const seen2 = []
+  const stub2 = {
+    model: 'stub', host: 'stub',
+    async complete() {
+      call2 += 1
+      const bad = call2 === 1
+      /* 第一次：只有一个根组（我的校验器查不到重叠，所以放行），但文字比它的
+         bounds 高出 1.6px —— 只有 vendor 检查器会拒（它连 0.8% 溢出都不放过）。
+         第二次：bounds 放宽，文字完全落在里面。 */
+      const a = bad
+        ? '<g id="a" data-pptx-bounds="100 100 800 200"><text x="100" y="180" font-size="96" fill="#2F80ED">标题</text></g>'
+        : '<g id="a" data-pptx-bounds="100 60 800 260"><text x="100" y="200" font-size="96" fill="#2F80ED">标题</text></g>'
+      const b = '<g id="b" data-pptx-bounds="100 400 800 260"><text x="100" y="500" font-size="40" fill="#2F80ED">另一块</text></g>'
+      return {
+        text: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+          <rect id="bg" data-pptx-role="background" x="0" y="0" width="${W}" height="${H}" fill="#16273E"/>
+          ${a}${b}
+        </svg>`,
+        usage: { prompt_tokens: 1, completion_tokens: 1 }, truncated: false,
+      }
+    },
+  }
+  let out2 = null
+  try {
+    out2 = await designer2.design({
+      provider: stub2, topic: 't', title: 't', outline: [{ title: '第一页' }],
+      theme: 'night', size: { width: W, height: H }, retries: 1,
+      onEvent: (e) => seen2.push(e),
+    })
+  } catch { /* 下面断言 */ }
+  const invalids = seen2.filter((e) => e.type === 'page-invalid')
+  const allErrs = invalids.flatMap((e) => e.errors || [])
+  check('★ 检查器把「文字超出 bounds」判成 page-invalid（编译器同一套判定）',
+    allErrs.some((m) => /exceeds .*data-pptx-bounds/.test(String(m))),
+    JSON.stringify(allErrs).slice(0, 300))
+  check('★ 桩模型被回喂后重画（第二次不重叠）', call2 === 2, String(call2))
+  check('★ 改对后被接受', !!out2 && out2.slides === 1, 'no out')
 }
 
 console.log('\n通过 ' + pass + '  失败 ' + fail)

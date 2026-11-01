@@ -20,7 +20,7 @@ import { maybeShowReturnGate } from './editor/returngate'
 import { buildSlidePreview } from './preview'
 import { APP_VERSION, checkForUpdates, buildUpdatedFile, applyUpdate, sandboxed } from './update'
 import { i18nApi, t, applyDirection } from './i18n'
-import { parseDoc, type WizDeckDoc, type TextElement } from './model'
+import { parseDoc, newDoc, type WizDeckDoc, type TextElement } from './model'
 import { openServerDeck, setServerDeckId } from './serverdoc'
 import { compactJson } from './compact'
 import { parseDocInputReport, fitAutoHeights, restack, type LoadReport } from './compactload'
@@ -51,7 +51,6 @@ import { resolveThemeRefs } from './palette'
 import { routeAllConnectors } from './connectors'
 import { measureText, measureElement, type TextMeasureSpec } from './measure'
 import { docToContractSvgs } from './svgexport'
-import { starterDoc } from './starterdeck'
 import { injectFonts } from './fonts'
 import { Store } from './store'
 import { Editor } from './editor/editor'
@@ -130,10 +129,11 @@ if (envelope) {
   // the file's own document, guarded by value, keys and identity kept
   // (restoregate.ts guardOpenedDoc — a file may be from a newer WizDeck)
   if (parsed) reportGuard(guardOpenedDoc(parsed))
-  // Whether this is OUR starter or someone's document is knowable only here —
+  // Whether this is an empty file or someone's document is knowable only here —
   // downstream the two are indistinguishable, and the difference is what stops
-  // the return gate appearing over real work.
-  bootWith(parsed || starterDoc(), !parsed)
+  // the return gate appearing over real work. An empty file opens a blank deck:
+  // there is no built-in demo deck to fall back to any more.
+  bootWith(parsed || newDoc(), !parsed)
 }
 
 /**
@@ -163,8 +163,8 @@ async function bootFromServer(id: string) {
   } catch (e) {
     console.warn('[wizdeck] opening deck failed:', e)
     setServerDeckId('')
-    bootWith(starterDoc(), true)
-    /* Say it where the splash was: a silent fall back to the starter deck
+    bootWith(newDoc(), true)
+    /* Say it where the splash was: a silent fall back to a blank deck
        reads as "the deck vanished". */
     const bar = document.createElement('div')
     bar.className = 'ed-toast'

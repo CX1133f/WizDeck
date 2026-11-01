@@ -7,7 +7,7 @@
 //   esbuild scripts/test-validate.ts --bundle --platform=node --format=esm ...
 //   node <bundle>
 //
-// (bundled because it pulls in starterdeck.ts, whose imports are extensionless)
+// (bundled because it pulls in showcase-deck.ts, whose imports are extensionless)
 //
 // WHAT THIS PROVES. `validate()` exists so an agent can see what the runtime
 // silently swallows. Its whole value rests on being TRUSTED, and the way it
@@ -16,14 +16,14 @@
 //
 // So the rig pushes from both sides:
 //
-//   1. Real content stays quiet. The starter deck — our own showcase, which
+//   1. Real content stays quiet. The showcase deck — our own showcase, which
 //      exercises nearly every feature in the format — must report NO errors,
 //      and a realistic chart option must produce no chart findings at all.
 //   2. Broken content is caught. A deck built to trip every check must trip
 //      exactly the expected codes, so a check silently ceasing to fire shows up
 //      here rather than in somebody's deck.
 
-import { starterDoc } from '../slides/src/starterdeck.ts'
+import { showcaseDoc } from './fixtures/showcase-deck.ts'
 import { validateDoc } from '../slides/src/validate.ts'
 import type { WizDeckDoc } from '../slides/src/model.ts'
 
@@ -36,29 +36,29 @@ function ok(cond: boolean, msg: string) {
 }
 
 // ---------------------------------------------------------------- real content
-const starter = validateDoc(starterDoc(), { measure: false })
+const starter = validateDoc(showcaseDoc(), { measure: false })
 ok(starter.ok && starter.counts.error === 0,
-  `the starter deck reports no errors (${starter.counts.error} error, ${starter.counts.warning} warning, ${starter.counts.info} info)`)
+  `the showcase deck reports no errors (${starter.counts.error} error, ${starter.counts.warning} warning, ${starter.counts.info} info)`)
 ok(!starter.findings.some((f) => f.code === 'unknown-key'),
-  'the starter deck has no unknown keys — the generated key tables match the format it is written in')
+  'the showcase deck has no unknown keys — the generated key tables match the format it is written in')
 ok(!starter.findings.some((f) => f.code === 'chart-key-ignored'),
-  'the starter deck has no dead chart options')
+  'the showcase deck has no dead chart options')
 ok(!starter.findings.some((f) => f.code === 'font-not-embedded'),
-  'the starter deck carries every typeface it names')
-// The starter deck NAMES the shell's two faces (fonts[].asset = 'builtin:…')
+  'the showcase deck carries every typeface it names')
+// The showcase deck NAMES the shell's two faces (fonts[].asset = 'builtin:…')
 // with no bytes in assets: a satisfied reference, not a missing asset. Only an
 // unknown built-in name is broken; an asset key with no bytes still is.
 ok(!starter.findings.some((f) => f.code === 'missing-asset'),
-  'the starter deck\'s built-in font references are not missing assets')
+  'the showcase deck\'s built-in font references are not missing assets')
 {
   const missing = (fonts: NonNullable<WizDeckDoc['fonts']>) =>
-    validateDoc({ ...starterDoc(), fonts, assets: {} }, { measure: false }).findings.filter((f) => f.code === 'missing-asset')
+    validateDoc({ ...showcaseDoc(), fonts, assets: {} }, { measure: false }).findings.filter((f) => f.code === 'missing-asset')
   ok(missing([{ family: 'X', asset: 'builtin:nope' }]).length === 1, 'an unknown built-in font name is a missing-asset error')
   ok(missing([{ family: 'X', asset: 'font-x' }]).length === 1, 'an asset key with no bytes is still the error it was')
   ok(missing([{ family: 'Fraunces', asset: 'builtin:fraunces-900' }]).length === 0, 'a known built-in name satisfies the reference')
 }
 ok(!starter.findings.some((f) => f.code === 'overridden-enter-fx'),
-  'the starter deck has no entrance animations the morph would override')
+  'the showcase deck has no entrance animations the morph would override')
 ok(starter.measured === false, 'measured is false without a DOM rather than silently skipping')
 
 // ------------------------------------------------------------- a clean deck
@@ -176,7 +176,7 @@ for (const stack of [
 }
 
 // ------------------------------------------------- chart false-positive guard
-// The shape the starter deck's own charts use. Every key here IS implemented,
+// The shape the showcase deck's own charts use. Every key here IS implemented,
 // so any finding is the validator lying about working configuration.
 const realisticChart = {
   color: ['#F7A600', '#5B8DEF'],

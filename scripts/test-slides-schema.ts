@@ -11,7 +11,7 @@
 // what slides/src/schema.ts builds, and window.wizdeck.schema() is that same
 // function — one source. (2) The schema's key set per element type equals the
 // gate's key set: a field taught to the gate and not the schema, or the other
-// way round, fails here. (3) The starter deck (and the gallery fixtures when
+// way round, fails here. (3) The showcase deck (and the gallery fixtures when
 // present) validate against it with a small validator for exactly the subset
 // of JSON Schema the generator emits; a deck with an unknown key does not.
 // (4) `$schema` at the top of a deck is stripped on load, and BOTH the 1.1.0
@@ -24,7 +24,7 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { buildSchema, SCHEMA_URL, stampSchema } from '../slides/src/schema.ts'
-import { starterDoc } from '../slides/src/starterdeck.ts'
+import { showcaseDoc } from './fixtures/showcase-deck.ts'
 import { parseDoc, FORMAT } from '../slides/src/model.ts'
 import { MODEL_KEYS } from '../slides/src/modelkeys.generated.ts'
 import { CHECKED_KEYS } from '../slides/src/untrusted.ts'
@@ -134,9 +134,9 @@ ok(Object.keys(defs.doc.properties as J).sort().join() === [...MODEL_KEYS.doc, '
 ok(Object.keys(defs.theme.properties as J).sort().join() === [...MODEL_KEYS.theme].sort().join(), 'theme: keys from model.ts (via modelkeys.generated.ts)')
 
 console.log('\nreal decks validate; a typo does not\n')
-const starter = JSON.parse(JSON.stringify(starterDoc()))
+const starter = JSON.parse(JSON.stringify(showcaseDoc()))
 const starterErrs = check(starter, file)
-ok(starterErrs.length === 0, `the starter deck validates (${starterErrs.length} errors${starterErrs.length ? ': ' + starterErrs.slice(0, 3).join('; ') : ''})`)
+ok(starterErrs.length === 0, `the showcase deck validates (${starterErrs.length} errors${starterErrs.length ? ': ' + starterErrs.slice(0, 3).join('; ') : ''})`)
 const fixtures = join(root, 'scripts/fixtures/compact-decks')
 if (existsSync(fixtures)) {
   for (const f of readdirSync(fixtures).filter((f) => f.endsWith('.json'))) {

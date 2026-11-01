@@ -6,7 +6,7 @@
 //
 //   node scripts/compact-measure.mjs [deck.wizdeck.html …]
 //
-// With no arguments: the starter deck (slides/src/starterdeck.ts) and the two
+// With no arguments: the showcase deck (scripts/fixtures/showcase-deck.ts) and the two
 // biggest gallery decks built by build-example-decks.mjs into working/ (or
 // pass paths). For each: full bytes, compact bytes (slides/src/compact.ts
 // compactDoc, the same function "Copy compact JSON" uses), tokens at chars/4,
@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const { compactDoc } = await import(join(root, 'slides/src/compact.ts'))
-const { starterDoc } = await import(join(root, 'slides/src/starterdeck.ts'))
+const { showcaseDoc } = await import(join(root, 'scripts/fixtures/showcase-deck.ts'))
 
 /** The document minus binary payload: assets and fonts, which no compaction touches. */
 export function withoutPayload(doc) {
@@ -66,7 +66,7 @@ const readDeck = (file) => {
 }
 
 export function defaultDecks() {
-  const decks = [['starter deck', starterDoc()]]
+  const decks = [['showcase deck', showcaseDoc()]]
   const dir = process.env.DECKS_DIR ?? join(root, 'working') // build-example-decks.mjs's default output
   if (existsSync(dir)) {
     const files = readdirSync(dir).filter((f) => f.endsWith('.wizdeck.html')).map((f) => [f, readDeck(join(dir, f))])

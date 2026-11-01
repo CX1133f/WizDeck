@@ -78,6 +78,36 @@ export const DECK_REPLY = {
  * @param {{ outline?: object|string, deck?: object|string, mode?: 'ok'|'quota'|'auth'|'rate'|'garbage'|'truncated',
  *           echoKey?: boolean }} opts
  */
+/** 设计路线（模型逐页写合同 SVG）的应答：按提示词里的画布与页标题生成一份合规 SVG。
+    必须真的合规 —— 生成链上接了 vendor 的 svg_quality_checker.py，
+    文字超出 bounds 会被打回，模型拿到的就是这份假回复。 */
+export function svgReply(system, user) {
+  const vb = /viewBox="0 0 (\d+) (\d+)"/.exec(system || '')
+  const W = vb ? Number(vb[1]) : 1280
+  const H = vb ? Number(vb[2]) : 720
+  const tm = /页标题[:：]\s*(.+)/.exec(user || '')
+  const title = (tm ? tm[1] : '假模型写的一页').trim().slice(0, 20)
+  /* ★ 照契约来：色板与字号阶梯都从系统提示词里读出来。
+     提示词里写的是「本次课件的色板：…」与「字号阶梯：… px」，
+     真实模型被契约审计打回也是因为用了契约外的值 —— 假模型必须同样听话，
+     否则测试会假失败（每页都被判越界 → 全被跳过 → 界面等不到结果）。 */
+  const pal = (/色板[^：:]*[：:]([^\n]*)/.exec(system || '') || ['', ''])[1]
+    .split(/\s+/).filter((c) => /^#[0-9a-fA-F]{6}$/.test(c))
+  const sizes = (/字号阶梯[^：:]*[：:]([^\n]*)/.exec(system || '') || ['', ''])[1]
+    .split(/[^\d.]+/).filter((n) => n && Number(n) > 0).map(Number)
+  const bg = pal[0] || '#FFFFFF'
+  const ink = pal[1] || '#1E293B'
+  const accent = pal[2] || '#2F80ED'
+  const big = sizes.length >= 4 ? sizes[3] : Math.round(H * 0.096)
+  const small = sizes.length ? sizes[0] : Math.round(H * 0.024)
+  const x = Math.round(W * 0.05)
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+<rect id="bg" data-pptx-role="background" x="0" y="0" width="${W}" height="${H}" fill="${bg}"/>
+<g id="title" data-pptx-bounds="${x} ${Math.round(H * 0.06)} ${Math.round(W * 0.7)} ${Math.round(H * 0.16)}"><text x="${x}" y="${Math.round(H * 0.16)}" font-size="${big}" fill="${ink}">${title}</text></g>
+<g id="body" data-pptx-bounds="${x} ${Math.round(H * 0.28)} ${Math.round(W * 0.7)} ${Math.round(H * 0.14)}"><text x="${x}" y="${Math.round(H * 0.34)}" font-size="${small}" fill="${accent}">正文</text></g>
+</svg>`
+}
+
 export async function startFakeAi(opts = {}) {
   /* 模式可以中途换（setMode）：错误面有好几种，起五种上游不是必需的。 */
   let mode = opts.mode || 'ok'
@@ -117,8 +147,15 @@ export async function startFakeAi(opts = {}) {
         return send(429, null, JSON.stringify({ error: { message: 'Rate limit reached', type: 'rate_limit' } }))
       }
 
-      const stage = /内容编辑|大纲/.test(system) ? 'outline' : 'deck'
-      const reply = stage === 'outline' ? (opts.outline ?? OUTLINE_REPLY) : (opts.deck ?? DECK_REPLY)
+      /* 三个阶段：① 大纲 ② 写页面内容（JSON） ③ 设计路线（模型逐页写合同 SVG）。
+         ③ 的判据是系统提示词里的「只输出 SVG」——生成链上接了 vendor 的
+         svg_quality_checker.py，假回复也必须真的合规，否则测试会假失败。 */
+      const stage = /内容编辑|大纲/.test(system) ? 'outline'
+        : /只输出 SVG|演示版面设计师/.test(system) ? 'svg'
+        : 'deck'
+      const reply = stage === 'outline' ? (opts.outline ?? OUTLINE_REPLY)
+        : stage === 'svg' ? (opts.svg ?? svgReply(system, user))
+        : (opts.deck ?? DECK_REPLY)
 
       if (mode === 'garbage') {
         return send(200, { choices: [{ message: { content: '这不是 JSON，只是一段客套话。' }, finish_reason: 'stop' }] })

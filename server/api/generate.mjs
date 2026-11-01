@@ -231,7 +231,7 @@ export function registerGenerateRoutes(router, ctx, prefix) {
     const resolved = pipeline.provider()          /* {ok, provider, info}；未配模型时在这里就 503 */
     const provider = resolved.provider
     const convert = await ctx.getConvert()
-    const designer = createDesigner({ native: ctx.native, convert })
+    const designer = createDesigner({ native: ctx.native, convert, root: ctx.config.root })
     const out = await designer.design({
       provider,
       topic: input.topic,
@@ -305,7 +305,7 @@ export function registerGenerateRoutes(router, ctx, prefix) {
       const resolved = pipeline.provider()
       const provider = resolved.provider
       const convert = await ctx.getConvert()
-      const designer = createDesigner({ native: ctx.native, convert })
+      const designer = createDesigner({ native: ctx.native, convert, root: ctx.config.root })
       send({ type: 'stage', stage: 'start', pages: (input.outline || []).length })
       const out = await designer.design({
         provider,

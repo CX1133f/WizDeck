@@ -12,7 +12,7 @@
 // saved deck — 80% of a typical text deck's document block — and the same
 // bytes were already in the shell. So:
 //
-//   - the starter deck names the faces and embeds no font bytes
+//   - the showcase deck names the faces and embeds no font bytes
 //   - resolveFontSrc answers a built-in key from the shell, an asset key
 //     from the deck, and nothing for a key that is neither
 //   - at save, a deck that embeds bytes IDENTICAL to a built-in face is
@@ -32,7 +32,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { BUILTIN_FONTS, adoptBuiltinFonts, resolveFontSrc } from '../slides/src/fonts.ts'
 import { FRAUNCES_900, INSTRUMENT_VAR } from '../slides/src/fontdata.ts'
-import { starterDoc } from '../slides/src/starterdeck.ts'
+import { showcaseDoc } from './fixtures/showcase-deck.ts'
 import type { WizDeckDoc } from '../slides/src/model.ts'
 
 let failures = 0
@@ -51,9 +51,9 @@ ok(BUILTIN_FONTS['builtin:fraunces-900'] === FRAUNCES_900 && BUILTIN_FONTS['buil
   'BUILTIN_FONTS names the two faces fontdata.ts carries')
 ok(Object.keys(BUILTIN_FONTS).every((k) => k.startsWith('builtin:')), 'every built-in key carries the builtin: prefix (no asset table holds one)')
 
-console.log('\nthe starter deck\n')
-const starter = starterDoc()
-ok((starter.fonts ?? []).length === 2 && starter.fonts!.every((f) => f.asset.startsWith('builtin:')), 'the starter deck names both faces')
+console.log('\nthe showcase deck\n')
+const starter = showcaseDoc()
+ok((starter.fonts ?? []).length === 2 && starter.fonts!.every((f) => f.asset.startsWith('builtin:')), 'the showcase deck names both faces')
 ok(!Object.values(starter.assets ?? {}).some((v) => v.startsWith('data:font/')), 'and embeds no font bytes at all')
 ok(starter.fonts!.every((f) => resolveFontSrc(starter, f.asset) !== undefined), 'both resolve from the shell')
 

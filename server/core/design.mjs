@@ -18,6 +18,7 @@
 import { AppError } from './errors.mjs'
 import { THEMES } from './build-deck.mjs'
 import { auditSvg, buildContract, contractLines, inventorySvg } from './theme.mjs'
+import { createQuality } from './quality.mjs'
 
 /** 默认画布：与 compile_svg.py 的 expected_viewbox 对齐（1920×1080）。 */
 export const DEFAULT_SIZE = { width: 1920, height: 1080 }
@@ -46,6 +47,8 @@ export function contractPrompt(size, contract) {
     `4. 一个逻辑单元一个根 \`<g id="...">\`：卡片 = 底板 + 图标 + 标题 + 正文；页面标题单独成组。`,
     `   背景图、整幅压色/装饰矩形可以留在根上，但要给稳定 id 与 \`data-pptx-role="background"\`/\`"decoration"\`。`,
     `5. 文字不得溢出它的模块区超过 5%（超过即 fail）。按字号估算行数再决定框高，不要靠裁切。`,
+    `   ★ 更要紧的是：检查器连**文字比 bounds 高出 1.6px**（0.8%）都会拒，`,
+    `   所以 data-pptx-bounds 要比文字实际占的地方**宽一圈**，四周各留 10% 余量。`,
     `6. 禁止：\`@font-face\`；\`<style>\` 里的外部字体；\`<foreignObject>\`；\`<script>\`；外链 \`<image href="http..."\`。`,
     `7. \`filter\`（阴影/模糊）只能挂在 rect / circle / image / path / polygon / text 上，`,
     `   **不能挂在 \`<g>\` 上**（实测报错：supported native targets are rect, circle, image, path, polygon, text…）。`,
@@ -211,6 +214,9 @@ function softErrors(off) {
  */
 export function createDesigner(deps) {
   const { native, convert } = deps
+  /* 权威校验器：vendor 的 ppt-master 检查器（和编译器同一套判定）。
+     没有它就只剩手写的那套 —— 实测比编译器松，产物过得了我的校验、过不了编译。 */
+  const quality = deps.quality || (deps.root ? createQuality({ root: deps.root }) : null)
 
   /**
    * 逐页设计 → 合同 SVG → 原生 .pptx → 回读成 bento 可编辑文档。
@@ -242,6 +248,13 @@ export function createDesigner(deps) {
     const themePreset = THEMES[themeKey] || THEMES.brand
     const contract = input.contract || buildContract({ theme: themePreset, outline, height: size.height })
     const system = contractPrompt(size, contract)
+    /* 权威校验器要一个能跑 python-pptx 的解释器；解析一次就够（native 内部有缓存）。
+       没有 Python 就退回手写校验，不阻断生成。 */
+    let pythonPath = ''
+    try {
+      const py = await native.resolvePython()
+      if (py && py.ok) pythonPath = py.path
+    } catch { /* ignore */ }
     const pages = []
     const failures = []
     let usage = { promptTokens: 0, completionTokens: 0 }
@@ -289,6 +302,13 @@ export function createDesigner(deps) {
         }
         if (parsed) {
           verdict = validateSvg(parsed, size)
+          if (verdict.ok && quality && quality.available && pythonPath) {
+            /* 权威判定：这一步给出的 message 就是编译器会说的话，原样回喂给模型。
+               手写校验器测不到文本溢出、字面几何长度、组透明度这些。 */
+            const qc = await quality.check(parsed, pythonPath)
+            if (!qc.ok) verdict = { ok: false, errors: qc.errors, warnings: qc.warnings }
+            else if (qc.warnings.length) verdict.warnings = [...verdict.warnings, ...qc.warnings]
+          }
           if (verdict.ok) {
             /* 契约是「会被打回」的约束，不是建议：越界的颜色与字号也要回喂给模型改。
                硬错（编译不过）与软错（越界）分开处理 —— 硬错这页不能用，软错只是

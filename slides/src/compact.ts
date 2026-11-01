@@ -70,7 +70,7 @@
  * a slide's background from the theme), expansion consults the same thing.
  *
  * Contract: `expandDoc(compactDoc(d))` deep-equals `d` for every valid full
- * document (scripts/test-slides-compact.ts holds the starter deck and the
+ * document (scripts/test-slides-compact.ts holds the showcase deck and the
  * gallery decks to it), and `compactDoc` never removes a field whose value
  * differs from the default. The FILE on disk is always full: nothing here
  * touches save, so no shipped shell ever meets a compact document.

@@ -7,7 +7,7 @@
 //   node scripts/test-code-palette.ts
 //
 // WHAT THIS PROVES. The eight token scopes are ONE list (code.ts CODE_SCOPES)
-// that the built-in colours, the model's codePalette keys, the starter deck's
+// that the built-in colours, the model's codePalette keys, the showcase deck's
 // palette and the Theme panel all agree with — the panel builds one row per
 // entry, shows the built-in colour when the deck has none, and writes the
 // field only when a colour is changed, so a deck without a codePalette keeps
@@ -42,11 +42,11 @@ const modelKeys = [...block.matchAll(/^\s*([a-z])\?: string/gm)].map((m) => m[1]
 ok(modelKeys.sort().join() === [...keys].sort().join(), `the model's codePalette keys are the same eight (${modelKeys.join(',')})`)
 ok(CODE_SCOPES.every((s) => s.label.length > 0 && /^[A-Z]/.test(s.label)), 'every scope has a panel label')
 
-console.log('\nthe starter deck\n')
-const starter = read('slides/src/starterdeck.ts')
+console.log('\nthe showcase deck\n')
+const starter = read('scripts/fixtures/showcase-deck.ts')
 const sblock = starter.slice(starter.indexOf('doc.theme.codePalette = {'), starter.indexOf('}', starter.indexOf('doc.theme.codePalette = {')))
 const sKeys = [...sblock.matchAll(/^\s*([a-z]):/gm)].map((m) => m[1])
-ok(sKeys.length > 0 && sKeys.every((k) => keys.includes(k as never)), `the starter deck's palette uses only known scopes (${sKeys.join(',')})`)
+ok(sKeys.length > 0 && sKeys.every((k) => keys.includes(k as never)), `the showcase deck's palette uses only known scopes (${sKeys.join(',')})`)
 
 console.log('\nthe panel\n')
 const panels = read('slides/src/editor/panels.ts')

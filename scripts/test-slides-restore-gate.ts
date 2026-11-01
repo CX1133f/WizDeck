@@ -29,7 +29,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { gateRestored } from '../slides/src/restoregate.ts'
-import { starterDoc } from '../slides/src/starterdeck.ts'
+import { showcaseDoc } from './fixtures/showcase-deck.ts'
 import type { WizDeckDoc } from '../slides/src/model.ts'
 
 let failures = 0
@@ -46,7 +46,7 @@ const canon = (v: unknown): string => JSON.stringify(v, (_k, x) => x && typeof x
   ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, x[k]])) : x)
 const root = process.cwd()
 
-const live = starterDoc()
+const live = showcaseDoc()
 live.collab = { v: 2, room: 'wLIVEROOM', key: 'live-key', on: true } as unknown as WizDeckDoc['collab']
 
 console.log('identity and capability are the open file\'s\n')
@@ -103,7 +103,7 @@ console.log('\ncontent passes the untrusted gate\n')
 console.log('\nan honest snapshot round-trips\n')
 {
   const g = gateRestored(JSON.stringify(live), live)
-  ok(!!g && canon(g.doc) === canon(live), 'the starter deck (every feature it shows) comes back identical, key for key')
+  ok(!!g && canon(g.doc) === canon(live), 'the showcase deck (every feature it shows) comes back identical, key for key')
   ok(!!g && g.dropped.length === 0, `nothing is dropped from it (${g?.dropped.map((d) => d.path).join(', ') || 'none'})`)
 }
 

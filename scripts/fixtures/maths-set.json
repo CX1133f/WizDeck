@@ -2,32 +2,32 @@
  {
   "src": "ax^2 + bx + c = 0",
   "display": true,
-  "from": "corpus:starterdeck.ts"
+  "from": "corpus:showcase-deck.ts"
  },
  {
   "src": "\\left(x + \\frac{b}{2a}\\right)^2 = \\frac{b^2 - 4ac}{4a^2}",
   "display": true,
-  "from": "corpus:starterdeck.ts"
+  "from": "corpus:showcase-deck.ts"
  },
  {
   "src": "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}",
   "display": true,
-  "from": "corpus:starterdeck.ts"
+  "from": "corpus:showcase-deck.ts"
  },
  {
   "src": "ax^2 + bx + c = 0",
   "display": false,
-  "from": "corpus:starterdeck.ts"
+  "from": "corpus:showcase-deck.ts"
  },
  {
   "src": "\\left(x + \\frac{b}{2a}\\right)^2 = \\frac{b^2 - 4ac}{4a^2}",
   "display": false,
-  "from": "corpus:starterdeck.ts"
+  "from": "corpus:showcase-deck.ts"
  },
  {
   "src": "x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}",
   "display": false,
-  "from": "corpus:starterdeck.ts"
+  "from": "corpus:showcase-deck.ts"
  },
  {
   "src": "\\frac{a}{b}",

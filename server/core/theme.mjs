@@ -98,7 +98,10 @@ export function colorDistance(a, b) {
  */
 export function typeScale(height, opts = {}) {
   const body = Math.round(height * (opts.bodyRatio || 0.024))
-  const steps = [1, 1.55, 2.4, 3.7, 5.7]
+  /* 阶梯要能容下展示级数字：实测模型会画 260px 的大号分数（第一个版本没有这一档，
+     于是它被回喂了两次仍然超标）。末档 ~11 倍正文 ≈ 286px，与 ppt-master 样板的
+     22/32/52/104/300 基本同构。 */
+  const steps = [1, 1.5, 2.3, 4, 11]
   return steps.map((k) => Math.round(body * k))
 }
 
@@ -112,7 +115,10 @@ export function buildContract(input) {
   const push = (hex) => {
     const c = parseColor(hex)
     if (!c) return
-    const h = toHex(c)
+    /* 保留原始大小写：检查器建议大写 hex（"should prefer fill=\"#1E293B\""），
+       契约里给什么就用什么，免得模型照抄后被提一条建议。 */
+    const raw = String(hex).trim()
+    const h = /^#[0-9a-fA-F]{6}$/.test(raw) ? raw : toHex(c)
     if (!colors.includes(h)) colors.push(h)
   }
   push(theme.background)
@@ -184,8 +190,10 @@ export function auditSvg(svg, contract, opts = {}) {
   const sizeTol = opts.sizeTolerance === undefined ? 0.16 : opts.sizeTolerance
   const inv = inventorySvg(svg)
   const out = { colors: [], sizes: [], offCount: 0 }
+  /* 契约里的色值保留了大写（检查器建议大写），清点出来的是小写 —— 比较不区分大小写 */
+  const palette = (contract.colors || []).map((c) => String(c).toLowerCase())
   for (const c of inv.colors) {
-    if ((contract.colors || []).includes(c.hex)) continue
+    if (palette.includes(c.hex.toLowerCase())) continue
     const n = nearestColor(c.hex, contract.colors || [])
     const close = n.distance <= colorTol
     out.colors.push({ value: c.hex, count: c.count, nearest: n.value, distance: Math.round(n.distance * 10) / 10, close })

@@ -75,8 +75,8 @@ const slides: Array<[string, unknown]> = []
 const add = (name: string, slide: unknown) => slides.push([name, slide])
 
 // real decks
-const { starterDoc } = await import(pathToFileURL(bundle(join(root, 'slides/src/starterdeck.ts'), 'starter.mjs')).href)
-starterDoc().slides.forEach((s: unknown, i: number) => add(`starter/${i}`, s))
+const { showcaseDoc } = await import(pathToFileURL(bundle(join(root, 'scripts/fixtures/showcase-deck.ts'), 'showcase.mjs')).href)
+showcaseDoc().slides.forEach((s: unknown, i: number) => add(`showcase/${i}`, s))
 for (const f of readdirSync(join(root, 'scripts/fixtures/compact-decks')).filter((f) => f.endsWith('.json'))) {
   JSON.parse(readFileSync(join(root, 'scripts/fixtures/compact-decks', f), 'utf8')).slides.forEach((s: unknown, i: number) => add(`${f}/${i}`, s))
 }

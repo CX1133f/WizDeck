@@ -106,7 +106,7 @@ if (lightBlock) {
   check('深色主题有独立的 accent-solid', /:root\[data-theme="dark"\][\s\S]*?--accent-solid:\s*#2470cf;/.test(css));
 }
 
-/* 旧品牌字面量不得再出现在外壳代码里（starterdeck 是内容，另算）。 */
+/* 旧品牌字面量不得再出现在外壳代码里（示例稿在 scripts/fixtures，不在扫描范围内）。 */
 console.log('\n— 旧品牌残留 —');
 /* 整个旧 coral 色族都要盯着：换色时只改了 #FF9E8A 一个，#C25A43（深珊瑚）
    和 #FFBCA8 / #ED8266 / #FFB29B 都漏在别处过 —— 尤其是一个写死在 CSS 里的
@@ -118,7 +118,7 @@ const walk = (dir) => {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) walk(p);
-    else if (/\.(ts|css|html)$/.test(e.name) && e.name !== 'starterdeck.ts') scanFiles.push(p);
+    else if (/\.(ts|css|html)$/.test(e.name)) scanFiles.push(p);
   }
 };
 walk(SRC);
@@ -132,10 +132,10 @@ for (const f of scanFiles) {
 }
 check('外壳代码里没有旧的 Bento 品牌色', hits.length === 0, hits.slice(0, 6).join(' | '));
 
-const starter = fs.readFileSync(path.join(SRC, 'starterdeck.ts'), 'utf8');
-check('starter deck 用品牌蓝做标签', starter.includes('BLUE_SOFT') && starter.includes('BLUE_DEEP'));
-check('starter deck 用暖橙做高亮', starter.includes("const WARM = '#F2994A'"));
-check('starter deck 没有旧 coral 命名', !/\bPEACH\b/.test(starter));
+const starter = fs.readFileSync(path.join(ROOT, 'scripts/fixtures/showcase-deck.ts'), 'utf8');
+check('showcase deck 用品牌蓝做标签', starter.includes('BLUE_SOFT') && starter.includes('BLUE_DEEP'));
+check('showcase deck 用暖橙做高亮', starter.includes("const WARM = '#F2994A'"));
+check('showcase deck 没有旧 coral 命名', !/\bPEACH\b/.test(starter));
 
 check('默认主题 accent = 品牌蓝', /accent:\s*BRAND\.accent,/.test(modelSrc));
 
@@ -181,7 +181,7 @@ console.log('\n— 浅底文字的暖橙 —');
    上的文字它们只有 1.95:1 / 2.64:1，远低于 13px 粗体要的 4.5:1。所以浅底
    文字另有一档压深的暖橙 WARM_INK。 */
 const warmInk = /const WARM_INK = '(#[0-9A-Fa-f]{6})'/.exec(starter);
-check('starter deck 有 WARM_INK（浅底文字专用的压深暖橙）', !!warmInk);
+check('showcase deck 有 WARM_INK（浅底文字专用的压深暖橙）', !!warmInk);
 if (warmInk) {
   const onPaper = ratio(warmInk[1], T.paper);
   const onWhite = ratio(warmInk[1], T.surface);

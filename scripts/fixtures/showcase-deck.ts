@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The Bento authors
 // Copyright (c) 2026 WizDeck authors. MIT.
-// The starter deck — what a freshly built wizdeck/slides file opens with.
+// The showcase deck — a feature tour kept as a TEST CORPUS.
 //
-// It is the product demo, the launch asset and the feature tour in one: every
-// claim it makes is proven by the feature making it. A cast of four "wizdeck
-// tiles" (a amber, b blue, c paper, d ink) carries the SAME element ids
-// through every slide, so each transition morphs them — position, size,
-// color, solid⇄gradient. One deliberate 'fade' beat (the stats slide) exists
-// because entrance staggers + count-ups only run on non-morph entries.
+// It used to be what a freshly built wizdeck/slides file opened with: the
+// product demo, the launch asset and the feature tour in one. It is no longer
+// the default document (the app opens a blank deck instead), so this file is
+// not part of the product shell — it lives here because the schema, compact,
+// validate and gate rigs measure against a document with every element kind
+// in it.
+//
+// A cast of four "wizdeck tiles" (a amber, b blue, c paper, d ink) carries the
+// SAME element ids through every slide, so each transition morphs them —
+// position, size, color, solid⇄gradient. One deliberate 'fade' beat (the
+// stats slide) exists because entrance staggers + count-ups only run on
+// non-morph entries.
 //
 // Art direction: ink #0F1724 and warm paper #F6F4EF grounds with a dotted
 // texture, Fraunces Black for display (embedded, OFL), Instrument Sans for
@@ -21,7 +27,7 @@ import {
   newDoc, uid, defaultText, defaultShape, defaultChart, defaultTable, defaultCode,
   type WizDeckDoc, type Slide, type SlideElement, type TextElement, type ShapeElement,
   type SvgElement, type TableElement,
-} from './model.ts'
+} from '../../slides/src/model.ts'
 
 /** Display face — the shell's own (fonts.ts BUILTIN_FONTS), named by the deck, not embedded. */
 const DISPLAY = "'Fraunces', Georgia, serif"
@@ -329,7 +335,7 @@ const DOTS_PAPER =
   '<circle cx="1.5" cy="1.5" r="1.4" fill="#0D1B2E" opacity="0.07"/></pattern></defs>' +
   '<rect width="1280" height="720" fill="url(#bp-dots-p)"/></svg>'
 
-export function starterDoc(): WizDeckDoc {
+export function showcaseDoc(): WizDeckDoc {
   const doc = newDoc()
   // The DECK's title, not the app's — it reads as a document name (window title,
   // suggested filename), so it stays in title case. The lowercase `wizdeck/slides`
