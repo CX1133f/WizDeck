@@ -5,3 +5,15 @@ tmp/
 __pycache__/
 *.pyc
 .venv/
+
+# 后端运行时数据：课件仓库与临时打包产物（一份都不该进版本库）
+data/
+.tmp/
+
+# 前端构建产物由 `npm run build` 生成；单文件外壳仍然入库，因为它是
+# 「一个文件就是全部软件」这条承诺的实物。
+slides/dist-web/
+slides/dist-sealtest/
+
+# TypeScript 增量构建缓存
+slides/tsconfig.tsbuildinfo

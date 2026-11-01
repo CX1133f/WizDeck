@@ -4,7 +4,7 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { ensureBridge } from '../lib/bridge.mjs';
+import { startServer } from '../lib/server.mjs';
 import { buildFormulaDeck } from '../lib/fixture-pptx.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -13,15 +13,15 @@ const CHROME = process.env.WD_CHROME || 'C:\\Program Files\\Google\\Chrome\\Appl
 const PORT = Number(process.env.WIZDECK_PORT || 4189);
 const CDP_PORT = Number(process.env.WIZDECK_CDP_PORT || 4193);
 
-const bridge = await ensureBridge({ port: PORT });
+const srv = await startServer();
 const deck = await buildFormulaDeck();
-const res = await fetch(bridge.base + '/pptx-import', {
+const res = await fetch(srv.url + '/api/v1/imports/pptx', {
   method: 'POST',
   headers: { 'Content-Type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
   body: deck,
 });
 const data = await res.json();
-await bridge.stop();
+await srv.stop();
 console.log('导入页数：', data.doc.slides.length, '元素：', JSON.stringify(data.doc.slides[0].elements.map((e) => e.type)));
 
 const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wizdeck-dbg-'));

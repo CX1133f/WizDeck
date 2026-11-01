@@ -1,8 +1,24 @@
-/* 共享的 Python 探测/启动工具：桥与生成引擎都用它，避免两处各猜一次解释器。 */
+/* ============================================================================
+   server/core/python.mjs — Python 解释器的探测与启动（高保真导出这条线的唯一入口）
+   ----------------------------------------------------------------------------
+   高保真导出（原生公式 / custGeom 路径）需要 vendored ppt-master 的 Python
+   编译器。它是**可选能力**：找不到解释器时服务照常运行，只在这条路线被调用时
+   报 503 并说清缺什么。
+
+   候选顺序（改过一版）：
+     1. WIZDECK_PYTHON 明确指定的那个 —— 部署方的意志优先，不再猜；
+     2. 仓库自己的 .venv（Windows 与 POSIX 两种目录布局）；
+     3. 当前激活的虚拟环境（VIRTUAL_ENV / CONDA_PREFIX）；
+     4. PATH 上的 python3 / python。
+   以前的候选表里写死了某个开发机的 anaconda 环境路径：那让本机能跑、别人的机器
+   静默挂在一条毫无解释的分支上。开发机的便利不应该编进产品代码。
+   ========================================================================== */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 export const PROBE_CODE = `
 import json, sys, importlib
@@ -19,13 +35,16 @@ print(json.dumps({"version": sys.version.split()[0], "executable": sys.executabl
 export function pythonCandidates({ root, envValue = '' } = {}) {
   const list = [];
   if (envValue) list.push(envValue);
+  const venvRoots = [String(process.env.VIRTUAL_ENV || ''), String(process.env.CONDA_PREFIX || '')].filter(Boolean);
+  for (const v of venvRoots) {
+    list.push(path.join(v, 'Scripts', 'python.exe'), path.join(v, 'bin', 'python'));
+  }
   list.push(
     path.join(root, '.venv', 'Scripts', 'python.exe'),
     path.join(root, '.venv', 'bin', 'python'),
-    path.join(os.homedir(), 'anaconda3', 'envs', 'pytorch', 'python.exe'),
-    path.join(os.homedir(), 'anaconda3', 'python.exe'),
-    'python',
+    path.join(root, 'vendor', 'ppt-master-main', '.venv', 'bin', 'python'),
     'python3',
+    'python',
   );
   const seen = new Set();
   return list.filter((cand) => {
@@ -36,6 +55,9 @@ export function pythonCandidates({ root, envValue = '' } = {}) {
     return true;
   });
 }
+
+/** 仓库根目录：从本文件往上两级（server/core → 仓库根）。 */
+export const REPO_ROOT = path.resolve(HERE, '..', '..');
 
 export function runProcess(cmd, args, { timeoutMs = 240_000, cwd, maxStdout = 16 * 1024 * 1024 } = {}) {
   return new Promise((resolve) => {

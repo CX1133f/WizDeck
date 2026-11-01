@@ -3112,3 +3112,154 @@ input.ed-toggle { width: 16px; height: 16px; accent-color: var(--accent); cursor
 }
 .ed-swatch:hover { transform: scale(1.15); }
 .ed-swatch.is-on { outline: 2px solid var(--blue); outline-offset: 1px; }
+/* ————— 生成工作台（两阶段）：首屏与 ⋯ 对话框共用 —————
+   一套样式两种底色：编辑器里的对话框是浅色，首屏是深色工作室。
+   用局部变量做主题，免得同一套控件写两遍。 */
+.wd-gen {
+  --wd-fg: var(--ink);
+  --wd-muted: var(--muted);
+  --wd-line: var(--line);
+  --wd-field: #fff;
+  --wd-accent: var(--accent);
+  --wd-err: #C0392B;
+  display: block;
+  color: var(--wd-fg);
+  font-size: 13px;
+}
+.wd-start .wd-gen {
+  --wd-fg: #E8EEF7;
+  --wd-muted: #8CA0BD;
+  --wd-line: #263650;
+  --wd-field: #0C1524;
+  --wd-accent: #8FA2FF;
+  --wd-err: #FF9B8A;
+}
+.wd-gen label { display: block; margin-bottom: 12px; color: var(--wd-muted); font-size: 12px; font-weight: 600; }
+.wd-gen input,
+.wd-gen textarea,
+.wd-gen select {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 5px;
+  padding: 8px 10px;
+  border: 1px solid var(--wd-line);
+  border-radius: 8px;
+  background: var(--wd-field);
+  color: var(--wd-fg);
+  font: inherit;
+  font-size: 13px;
+}
+.wd-gen textarea { resize: vertical; }
+.wd-gen-grid { display: block; }
+.wd-gen-row { display: flex; gap: 10px; }
+.wd-gen-row label { flex: 1; }
+.wd-gen-label { margin: 4px 0 6px; color: var(--wd-muted); font-size: 12px; font-weight: 600; }
+.wd-gen-hint { display: block; font-weight: 400; color: var(--wd-muted); opacity: 0.8; margin: -2px 0 2px; }
+.wd-gen-file { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.wd-gen-filemeta { font-weight: 400; font-size: 11.5px; color: var(--wd-muted); }
+.wd-gen .gen-pick,
+.wd-outline-tools button {
+  padding: 6px 10px;
+  border: 1px solid var(--wd-line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--wd-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.wd-gen .gen-pick:hover,
+.wd-outline-tools button:hover { color: var(--wd-fg); }
+.wd-gen-ai { margin: 2px 0 10px; padding: 8px 10px; border-radius: 8px; background: rgba(47,128,237,.08); color: var(--wd-muted); font-size: 12px; line-height: 1.5; }
+.wd-gen-ai b { color: var(--wd-fg); }
+.wd-gen-ai.is-warn { background: rgba(242,153,74,.12); color: var(--wd-err); }
+.wd-gen .ed-generr { min-height: 18px; margin-top: 6px; color: var(--wd-err); font-size: 12px; }
+.wd-gen-actions { display: flex; gap: 8px; margin-top: 8px; }
+.wd-gen-actions button {
+  flex: 1;
+  padding: 11px 14px;
+  border: 1px solid var(--wd-line);
+  border-radius: 10px;
+  background: var(--wd-accent);
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.wd-start .wd-gen-actions button { background: linear-gradient(180deg, #8FA2FF, #6E7FF0); color: #0B1220; border: 0; }
+.wd-gen-actions button:disabled { opacity: 0.6; cursor: default; }
+
+/* 大纲编辑器 */
+.wd-outline-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.wd-outline-title { font-size: 16px; font-weight: 700; color: var(--wd-fg); }
+.wd-outline-meta { font-size: 11.5px; color: var(--wd-muted); }
+.wd-outline-summary textarea { min-height: 84px; }
+.wd-outline-key { margin: 4px 0 12px; padding: 10px 12px; border: 1px solid var(--wd-line); border-radius: 8px; }
+.wd-outline-key b { display: block; margin-bottom: 6px; font-size: 12px; color: var(--wd-muted); }
+.wd-outline-key ul { margin: 0; padding-left: 18px; }
+.wd-outline-key li { margin: 2px 0; line-height: 1.5; }
+.wd-outline-warn { margin: 0 0 12px; font-size: 12px; color: var(--wd-muted); }
+.wd-outline-warn summary { cursor: pointer; }
+.wd-outline-warn ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.55; }
+.wd-outline-list { display: flex; flex-direction: column; gap: 10px; max-height: 42vh; overflow-y: auto; padding-right: 4px; }
+.wd-outline-row { border: 1px solid var(--wd-line); border-radius: 10px; padding: 8px 10px 6px; }
+.wd-outline-rowhead { display: flex; align-items: center; gap: 6px; }
+.wd-outline-no {
+  flex: none; width: 22px; height: 22px; border-radius: 50%;
+  display: grid; place-content: center;
+  background: rgba(47,128,237,.16); color: var(--wd-fg);
+  font-size: 11px; font-weight: 700;
+}
+.wd-outline-rowhead .ol-kind { flex: none; width: 92px; margin: 0; padding: 5px 6px; font-size: 12px; }
+.wd-outline-rowhead .ol-title { flex: 1; margin: 0; padding: 6px 8px; font-weight: 600; }
+.wd-outline-rowbtns { display: flex; gap: 2px; flex: none; }
+.wd-outline-rowbtns button {
+  width: 24px; height: 24px; padding: 0;
+  border: 1px solid var(--wd-line); border-radius: 6px;
+  background: transparent; color: var(--wd-muted);
+  cursor: pointer; font: inherit; line-height: 1;
+}
+.wd-outline-rowbtns button:hover { color: var(--wd-fg); }
+.wd-outline-row .ol-points { margin: 6px 0 0; font-size: 12.5px; line-height: 1.5; }
+.wd-outline-row .ol-note { margin: 6px 0 0; font-size: 12px; }
+.wd-outline-tools { display: flex; gap: 8px; margin: 12px 0 4px; }
+
+/* 首屏右栏：我的课件 */
+.wd-start-hero { align-items: flex-start; overflow-y: auto; }
+.wd-start-hero-card { text-align: left; width: min(760px, 100%); padding: 34px 38px; }
+.wd-start-lede { margin-bottom: 18px; }
+.wd-decklist { display: flex; flex-direction: column; gap: 8px; }
+.wd-decklist-empty { padding: 18px; border: 1px dashed #263650; border-radius: 12px; color: #8CA0BD; text-align: center; }
+.wd-deck { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #1D2A40; border-radius: 12px; background: #0C1524; }
+.wd-deck:hover { border-color: #3A4E70; }
+.wd-deck-main { flex: 1; min-width: 0; }
+.wd-deck-title { font-size: 14px; font-weight: 600; color: #E8EEF7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wd-deck-meta { margin-top: 3px; font-size: 11.5px; color: #66799A; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wd-deck-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.wd-deck-open { padding: 6px 12px; border: 0; border-radius: 8px; background: linear-gradient(180deg, #8FA2FF, #6E7FF0); color: #0B1220; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.wd-deck-open:disabled { opacity: 0.6; cursor: default; }
+.wd-deck-del { width: 26px; height: 26px; padding: 0; border: 1px solid #263650; border-radius: 8px; background: transparent; color: #66799A; cursor: pointer; font: inherit; line-height: 1; }
+.wd-deck-del:hover { color: #FF9B8A; border-color: #7A3A38; }
+.wd-start-foot { margin-top: 14px; }
+.wd-start-offline { padding: 16px; border: 1px solid #7A3A38; border-radius: 12px; background: rgba(192,57,43,.12); }
+.wd-start-offline b { color: #FF9B8A; }
+.wd-start-offline p { margin: 6px 0; color: #AEBDD2; font-size: 12.5px; line-height: 1.6; }
+.wd-start-offline code { display: inline-block; padding: 3px 8px; border-radius: 6px; background: #0C1524; color: #6FE3C1; font-size: 12px; }
+.wd-start-offlinenote { color: #66799A !important; }
+
+/* ⋯ → 生成：对话框放宽，装得下大纲 */
+.ed-gendialog-wide { width: min(760px, 94vw); max-height: 88vh; }
+.ed-genhost { max-height: 70vh; overflow-y: auto; padding-right: 4px; }
+
+/* 大纲一长，主按钮就被推到面板下方看不见了 —— 而它是这一步唯一要做的事。
+   让动作条吸在面板底部（面板本身在滚）。 */
+.wd-start .wd-gen-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  padding: 10px 0 6px;
+  background: linear-gradient(180deg, rgba(16, 26, 44, 0) 0%, #101A2C 45%);
+}
+.wd-start .wd-outline-list { max-height: 38vh; }

@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 WizDeck authors. MIT.
+/**
+ * THE SERVER, FROM THE APP'S SIDE.
+ *
+ * WizDeck is a front end + a back end now. Everything that needs a key, a
+ * converter or a compiler lives on the server; the page only ever talks to
+ * its own origin:
+ *
+ *     const r = await api.post('/outlines', body)
+ *
+ * Three consequences, all deliberate:
+ *
+ *   · **No key in the browser.** The model key is the server's environment
+ *     (or a provider its host injects). Nothing here can leak it — the page
+ *     has never seen it. The old bridge-era "model settings" block is gone.
+ *   · **Same origin.** No CORS, no port to discover, no "is the bridge up?".
+ *     In dev, vite proxies /api to the server (vite.config.ts).
+ *   · **The deployment can move.** The API base is `VITE_WIZDECK_API` at build
+ *     time and `/api/v1` otherwise; a host that mounts WizDeck under a prefix
+ *     (TeacherWiz does) sets that one variable.
+ *
+ * Errors arrive as `{ ok: false, error, detail }`, and `detail` is already a
+ * sentence for a person. `ApiError` keeps the machine-readable `code` for the
+ * call sites that branch on it (quota vs. key vs. missing Python).
+ */
+
+export const DEFAULT_API_BASE = '/api/v1'
+
+/** Build-time override; empty means same-origin. */
+export function apiBase(): string {
+  const injected = (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_WIZDECK_API
+  const base = (injected || DEFAULT_API_BASE).replace(/\/+$/, '')
+  return base
+}
+
+export class ApiError extends Error {
+  code: string
+  status: number
+  constructor(message: string, code = 'request-failed', status = 0) {
+    super(message)
+    this.name = 'ApiError'
+    this.code = code
+    this.status = status
+  }
+}
+
+/** Long waits are normal: a model writing a whole deck, or ppt-master compiling. */
+const TIMEOUT = {
+  status: 8_000,
+  outline: 240_000,
+  deck: 330_000,
+  convert: 180_000,
+  native: 240_000,
+  deck_read: 30_000,
+}
+
+async function request(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs = TIMEOUT.convert,
+): Promise<Response> {
+  let res: Response
+  try {
+    res = await fetch(`${apiBase()}${path}`, {
+      ...init,
+      credentials: 'same-origin',
+      signal: init.signal || AbortSignal.timeout(timeoutMs),
+    })
+  } catch (e) {
+    const name = (e as { name?: string })?.name
+    if (name === 'TimeoutError' || name === 'AbortError') {
+      throw new ApiError('服务端没有在预期时间内返回——稍后重试，或看服务端日志', 'timeout')
+    }
+    throw new ApiError('连不上服务端——确认 `npm start` 在跑，且页面是从它托管的地址打开的', 'unreachable')
+  }
+  return res
+}
+
+/** JSON 请求；失败时把服务端那句 detail 原样抛出（它已经是给用户看的）。 */
+async function json<T>(path: string, init: RequestInit = {}, timeoutMs = TIMEOUT.convert): Promise<T> {
+  const res = await request(path, init, timeoutMs)
+  const payload = (await res.json().catch(() => null)) as
+    | (T & { ok?: boolean; error?: string; detail?: string })
+    | null
+  if (!res.ok || (payload && payload.ok === false)) {
+    const detail = payload?.detail || `服务端返回 ${res.status}`
+    throw new ApiError(detail, payload?.error || `http-${res.status}`, res.status)
+  }
+  return payload as T
+}
+
+const post = <T>(path: string, body: unknown, timeoutMs?: number) =>
+  json<T>(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }, timeoutMs)
+
+/** 把 Content-Disposition 里的 UTF-8 文件名取出来。 */
+function fileNameOf(res: Response, fallback: string): string {
+  const cd = res.headers.get('Content-Disposition') || ''
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(cd)
+  if (star) {
+    try { return decodeURIComponent(star[1]) } catch { /* fall through */ }
+  }
+  const plain = /filename="([^"]+)"/i.exec(cd)
+  return plain ? plain[1] : fallback
+}
+
+function safeName(title: string, ext: string): string {
+  const base = title.replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60)
+  return `${base || 'wizdeck'}${ext}`
+}
+
+/* ── 能力面 ─────────────────────────────────────────────────────────────── */
+
+export interface ServerStatus {
+  /** 服务端可达且功能可用（导入导出至少一条路通） */
+  ok: boolean
+  baseUrl: string
+  reason?: string
+  canImport?: boolean
+  canExport?: boolean
+  /** 高保真路线（Python 编译器）可用 */
+  python?: boolean
+  canGenerate?: boolean
+  aiModel?: string
+  aiHost?: string
+  /** 后端要求 Bearer 令牌（部署在网关后面的情形） */
+  needsAuth?: boolean
+  version?: string
+  /** 前端产物是否由后端托管（否则是单文件外壳直开） */
+  served?: boolean
+}
+
+interface HealthPayload {
+  ok: boolean
+  service: string
+  version: string
+  ai: { ok: boolean; host: string; model: string; reason: string }
+  python: { ok: boolean }
+  convert: { ok: boolean; error: string }
+  features: { generate: boolean; pptxImport: boolean; pptxExport: boolean; pptxNative: boolean }
+  auth: { required: boolean }
+}
+
+let statusCache: { at: number; value: ServerStatus } | null = null
+
+/** 服务端能力面。永不抛：不可用时回一句能照着做的 reason。 */
+export async function serverStatus(force = false): Promise<ServerStatus> {
+  const baseUrl = apiBase()
+  if (!force && statusCache && Date.now() - statusCache.at < 15_000) return statusCache.value
+  let value: ServerStatus
+  try {
+    const res = await request('/health', { method: 'GET' }, TIMEOUT.status)
+    if (res.status === 401) {
+      value = { ok: false, baseUrl, needsAuth: true, reason: '这个服务需要登录令牌——请通过部署它的统一入口打开' }
+    } else if (!res.ok) {
+      value = { ok: false, baseUrl, reason: `服务端健康检查返回 ${res.status}` }
+    } else {
+      const h = (await res.json()) as HealthPayload
+      const f = h.features || ({} as HealthPayload['features'])
+      const convertOk = !!(h.convert && h.convert.ok)
+      value = {
+        ok: true,
+        baseUrl,
+        served: true,
+        version: h.version,
+        canImport: convertOk && f.pptxImport !== false,
+        canExport: convertOk && f.pptxExport !== false,
+        python: !!(h.python && h.python.ok),
+        canGenerate: f.generate === true,
+        aiModel: h.ai && h.ai.ok ? h.ai.model : '',
+        aiHost: h.ai && h.ai.ok ? h.ai.host : '',
+        reason: convertOk ? undefined : (h.convert && h.convert.error) || undefined,
+      }
+    }
+  } catch (e) {
+    value = { ok: false, baseUrl, reason: (e as Error).message }
+  }
+  statusCache = { at: Date.now(), value }
+  return value
+}
+
+/* ── 第 1 阶段：材料 → 摘要 + 大纲 ─────────────────────────────────────── */
+
+export interface OutlineRequest {
+  topic?: string
+  material?: string
+  materialTitle?: string
+  pages?: number
+  audience?: string
+  tone?: string
+  language?: string
+  brief?: string
+}
+
+export interface OutlinePage {
+  kind: string
+  title: string
+  points: string[]
+  note?: string
+}
+
+export interface OutlineResult {
+  title: string
+  summary: string
+  keyPoints: string[]
+  outline: OutlinePage[]
+  pages: number
+  model: string
+  warnings: string[]
+  material?: { chars: number; truncated: boolean }
+}
+
+export function generateOutline(req: OutlineRequest): Promise<OutlineResult> {
+  return post<OutlineResult>('/outlines', {
+    topic: req.topic || '',
+    material: req.material ? { text: req.material, title: req.materialTitle || '' } : null,
+    pages: req.pages || 9,
+    audience: req.audience || '',
+    tone: req.tone || '',
+    language: req.language || '',
+    brief: req.brief || '',
+  }, TIMEOUT.outline)
+}
+
+/* ── 第 2 阶段：大纲 → 课件 ───────────────────────────────────────────── */
+
+export interface DeckRequest {
+  outline: OutlinePage[]
+  topic?: string
+  title?: string
+  summary?: string
+  keyPoints?: string[]
+  /** 主题预设名（ink / dusk / paper）；空串用编辑器默认主题 */
+  theme?: string
+  /** 当前文稿的页面尺寸：数据页画框按它缩放 */
+  size?: { width: number; height: number }
+}
+
+export interface DeckResult {
+  /** 落库后的课件 id；之后 ⌘S / 自动保存都对着它 */
+  id: string
+  /** compact 文档——还没过不可信闸门，调用方要交给 parseDocInputReport */
+  doc: unknown
+  slides: number
+  title: string
+  model: string
+  warnings: string[]
+}
+
+export function generateDeck(req: DeckRequest): Promise<DeckResult> {
+  return post<DeckResult>('/decks', {
+    outline: req.outline,
+    topic: req.topic || '',
+    title: req.title || '',
+    summary: req.summary || '',
+    keyPoints: req.keyPoints || [],
+    theme: req.theme || '',
+    size: req.size || null,
+  }, TIMEOUT.deck)
+}
+
+/* ── 课件的增删改查 ─────────────────────────────────────────────────────── */
+
+export interface DeckSummary {
+  id: string
+  title: string
+  slides: number
+  theme: string
+  createdAt: string
+  updatedAt: string
+  model: string
+  source?: { topic: string; summary: string } | null
+}
+
+export async function listDecks(limit = 50): Promise<DeckSummary[]> {
+  const r = await json<{ items: DeckSummary[] }>(`/decks?limit=${limit}`, { method: 'GET' }, TIMEOUT.deck_read)
+  return r.items || []
+}
+
+export async function getDeck(id: string): Promise<{ deck: DeckSummary; doc: unknown }> {
+  return json<{ deck: DeckSummary; doc: unknown }>(`/decks/${encodeURIComponent(id)}`, { method: 'GET' }, TIMEOUT.deck_read)
+}
+
+export async function saveDeck(id: string, doc: unknown, title?: string): Promise<DeckSummary> {
+  const r = await post<{ deck: DeckSummary }>(`/decks/${encodeURIComponent(id)}`, { doc, title })
+  return r.deck
+}
+
+export async function deleteDeck(id: string): Promise<void> {
+  await json(`/decks/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}
+
+/* ── 导入导出 ───────────────────────────────────────────────────────────── */
+
+export interface PptxImportResult {
+  doc: unknown
+  report: unknown
+  slides: number
+  title: string
+}
+
+export async function importPptxFile(file: File): Promise<PptxImportResult> {
+  const res = await request('/imports/pptx', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: file,
+  }, TIMEOUT.convert)
+  const payload = (await res.json().catch(() => ({}))) as {
+    ok?: boolean; error?: string; detail?: string; doc?: unknown; report?: unknown; slides?: number; title?: string
+  }
+  if (!res.ok || !payload.ok) {
+    throw new ApiError(payload.detail || `服务端返回 ${res.status}`, payload.error || `http-${res.status}`, res.status)
+  }
+  return {
+    doc: payload.doc,
+    report: payload.report,
+    slides: payload.slides || 0,
+    title: payload.title || '',
+  }
+}
+
+export interface PptxExportResult {
+  blob: Blob
+  fileName: string
+  slides: number
+}
+
+/** 文档 → .pptx（零依赖路线：真表格 / 真图表 / 真文本框）。 */
+export async function exportPptxDoc(doc: unknown, title: string, deckId?: string): Promise<PptxExportResult> {
+  const res = await request('/exports/pptx', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(deckId ? { deckId, title } : { doc, title }),
+  }, TIMEOUT.convert)
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { detail?: string; error?: string }
+    throw new ApiError(payload.detail || `服务端返回 ${res.status}`, payload.error || `http-${res.status}`, res.status)
+  }
+  return {
+    blob: await res.blob(),
+    fileName: fileNameOf(res, safeName(title, '.pptx')),
+    slides: Number(res.headers.get('X-WizDeck-Slides') || '0'),
+  }
+}
+
+export interface PptxCompileResult {
+  blob: Blob
+  fileName: string
+  slides: number
+  /** 合同携带不了的东西——说出来，不藏 */
+  warnings: string[]
+}
+
+/** 合同 SVG → .pptx（高保真路线：原生公式 / custGeom，需要服务端的 Python）。 */
+export async function compileContractSvgs(
+  svgs: Array<{ name: string; svg: string }>,
+  title: string,
+  size: { width: number; height: number },
+  warnings: string[] = [],
+): Promise<PptxCompileResult> {
+  const res = await request('/exports/pptx-native', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      title,
+      svgs,
+      width: size.width,
+      height: size.height,
+      nativeObjects: true,
+    }),
+  }, TIMEOUT.native)
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { detail?: string; error?: string }
+    throw new ApiError(payload.detail || `服务端返回 ${res.status}`, payload.error || `http-${res.status}`, res.status)
+  }
+  return {
+    blob: await res.blob(),
+    fileName: fileNameOf(res, safeName(title, '.pptx')),
+    slides: Number(res.headers.get('X-WizDeck-Slides') || svgs.length),
+    warnings,
+  }
+}
+
+/** 文档 → 单文件 .wizdeck.html（双击可用、可当附件发出去）。 */
+export async function exportHtmlDoc(doc: unknown, title: string): Promise<{ blob: Blob; fileName: string }> {
+  const res = await request('/exports/html', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ doc, title }),
+  }, TIMEOUT.convert)
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { detail?: string; error?: string }
+    throw new ApiError(payload.detail || `服务端返回 ${res.status}`, payload.error || `http-${res.status}`, res.status)
+  }
+  return {
+    blob: await res.blob(),
+    fileName: fileNameOf(res, safeName(title, '.wizdeck.html')),
+  }
+}
+
+/* ── 浏览器侧的小工具 ──────────────────────────────────────────────────── */
+
+/** Ask for a .pptx and hand it to the browser as a download. */
+export function downloadBlob(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName
+  a.rel = 'noopener'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  /* The object URL is revoked on the next tick: revoking it synchronously can
+     cancel the download in some browsers before it starts. */
+  setTimeout(() => URL.revokeObjectURL(url), 4000)
+}
+
+/** A hidden file picker; returns the chosen .pptx (or null if cancelled). */
+export function pickPptxFile(): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.pptx'
+    input.style.display = 'none'
+    let settled = false
+    const done = (file: File | null) => {
+      if (settled) return
+      settled = true
+      input.remove()
+      resolve(file)
+    }
+    input.addEventListener('change', () => done(input.files && input.files[0] ? input.files[0] : null))
+    input.addEventListener('cancel', () => done(null))
+    window.addEventListener('focus', () => setTimeout(() => done(input.files && input.files[0] ? input.files[0] : null), 400), { once: true })
+    document.body.appendChild(input)
+    input.click()
+  })
+}
+
+/** 读一个文本文件（.md/.txt/讲稿），给「材料」框用。 */
+export function pickTextFile(): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.txt,.md,.markdown,.csv,text/plain,text/markdown'
+    input.style.display = 'none'
+    let settled = false
+    const done = (file: File | null) => {
+      if (settled) return
+      settled = true
+      input.remove()
+      resolve(file)
+    }
+    input.addEventListener('change', () => done(input.files && input.files[0] ? input.files[0] : null))
+    input.addEventListener('cancel', () => done(null))
+    window.addEventListener('focus', () => setTimeout(() => done(input.files && input.files[0] ? input.files[0] : null), 400), { once: true })
+    document.body.appendChild(input)
+    input.click()
+  })
+}

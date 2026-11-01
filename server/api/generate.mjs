@@ -1,0 +1,181 @@
+/* ============================================================================
+   server/api/generate.mjs — 两个阶段 + 课件的增删改查
+   ----------------------------------------------------------------------------
+   路由（都在 /api/v1 之下）：
+
+     POST   /outlines        材料/主题 → 摘要 + 可编辑大纲
+     POST   /decks           大纲 → compact 课件（落库，返回 id）
+     GET    /decks           我的课件（列表，不含 doc）
+     GET    /decks/:id      一份课件（含 doc）
+     PUT    /decks/:id       保存编辑（doc / title）
+     DELETE /decks/:id
+
+   这一层只做三件事：**校验输入、调 core、决定响应形状**。真正的生成逻辑在
+   core/pipeline.mjs，落库在 core/store.mjs —— 所以同一套能力可以被 TeacherWiz
+   的服务直接 import，而不必经过这些 HTTP 路由。
+   ========================================================================== */
+import { AppError } from '../core/errors.mjs'
+import { normalizeMaterial } from '../core/material.mjs'
+import { summarizeDeck } from '../core/store.mjs'
+
+const asString = (v, max = 0) => {
+  const s = String(v == null ? '' : v)
+  return max > 0 ? s.slice(0, max) : s
+}
+
+/** 大纲请求的公共校验：必须给材料或主题。 */
+function readOutlineInput(body, config) {
+  const material = normalizeMaterial(
+    body.material != null ? body.material : { text: body.text },
+    { maxChars: config.limits.materialChars },
+  )
+  const topic = asString(body.topic, 500).trim()
+  if (!material.text && !topic) {
+    throw new AppError(400, 'no-input', '给一段材料，或者至少给一个主题')
+  }
+  const pages = Math.max(3, Math.min(config.limits.deckPages, Number(body.pages) || 9))
+  return {
+    topic,
+    material: material.text,
+    pages,
+    audience: asString(body.audience, 200).trim(),
+    tone: asString(body.tone, 120).trim(),
+    language: asString(body.language, 60).trim(),
+    brief: asString(body.brief, 1500).trim(),
+    materialMeta: { chars: material.chars, truncated: material.truncated, thin: material.thin, title: material.title },
+  }
+}
+
+export function registerGenerateRoutes(router, ctx, prefix) {
+  const { config, pipeline, store } = ctx
+  const log = ctx.log
+
+  router.post(`${prefix}/outlines`, async ({ body }) => {
+    const input = readOutlineInput(body, config)
+    const t0 = Date.now()
+    const out = await pipeline.outline(input)
+    const warnings = [...out.warnings]
+    if (input.materialMeta.truncated) {
+      warnings.unshift(`材料超过 ${config.limits.materialChars} 字，只用了前 ${config.limits.materialChars} 字`)
+    }
+    if (input.materialMeta.thin && input.material) {
+      warnings.push('材料很短，总结可能只能覆盖到这些内容')
+    }
+    log(`outline ${out.outline.length} 页 / ${Date.now() - t0} ms`)
+    return {
+      ok: true,
+      title: out.title,
+      summary: out.summary,
+      keyPoints: out.keyPoints,
+      outline: out.outline,
+      pages: out.outline.length,
+      model: out.model,
+      warnings,
+      material: { chars: input.materialMeta.chars, truncated: input.materialMeta.truncated },
+      ms: Date.now() - t0,
+    }
+  })
+
+  router.post(`${prefix}/decks`, async ({ body }) => {
+    /* 直接存一份已经成形的文档（不经模型）。这是给宿主用的：TeacherWiz 自己的
+       编辑器写出来的稿子，或一次导入的结果，都可以这样落库 —— 于是「我的课件」
+       列表里不会只有模型生成的稿子。 */
+    if (body.doc !== undefined && body.outline === undefined) {
+      const doc = typeof body.doc === 'string' ? JSON.parse(body.doc) : body.doc
+      if (!doc || typeof doc !== 'object' || !Array.isArray(doc.slides)) {
+        throw new AppError(400, 'bad-doc', 'doc 必须是带 slides 数组的文档对象')
+      }
+      if (doc.slides.length > config.limits.deckPages * 4) {
+        throw new AppError(400, 'too-many-pages', '这份文档页数过多，不是一份课件')
+      }
+      const deck = await store.create({
+        title: doc.title || asString(body.title, 200) || '未命名演示',
+        doc,
+        theme: asString(body.theme, 40) || (doc.theme && doc.theme.background ? 'custom' : ''),
+        model: '',
+        warnings: [],
+        source: null,
+      })
+      log(`deck ${deck.id} imported ${deck.slides} 页`)
+      return { ok: true, id: deck.id, deck: summarizeDeck(deck), doc: deck.doc, slides: deck.slides, title: deck.title }
+    }
+
+    const outline = Array.isArray(body.outline) ? body.outline : []
+    if (!outline.length) throw new AppError(400, 'no-outline', '先把大纲定下来再生成课件')
+    if (outline.length > config.limits.deckPages) {
+      throw new AppError(400, 'too-many-pages', `一份课件最多 ${config.limits.deckPages} 页`)
+    }
+    const t0 = Date.now()
+    const built = await pipeline.deck({
+      outline,
+      topic: asString(body.topic, 500),
+      title: asString(body.title, 200),
+      summary: asString(body.summary, 2000),
+      theme: asString(body.theme, 40),
+      size: body.size && typeof body.size === 'object' ? body.size : undefined,
+    })
+    const deck = await store.create({
+      title: built.doc.title || asString(body.title, 200) || '未命名演示',
+      doc: built.doc,
+      theme: built.theme || asString(body.theme, 40),
+      model: built.model,
+      warnings: built.warnings,
+      source: {
+        topic: asString(body.topic, 500),
+        summary: asString(body.summary, 2000),
+        keyPoints: Array.isArray(body.keyPoints) ? body.keyPoints.slice(0, 8) : [],
+        outline,
+      },
+    })
+    log(`deck ${deck.id} ${deck.slides} 页 / ${Date.now() - t0} ms`)
+    return {
+      ok: true,
+      id: deck.id,
+      deck: summarizeDeck(deck),
+      doc: deck.doc,
+      slides: deck.slides,
+      title: deck.title,
+      model: built.model,
+      warnings: built.warnings,
+      ms: Date.now() - t0,
+    }
+  })
+
+  router.get(`${prefix}/decks`, async ({ query }) => {
+    const limit = Math.max(1, Math.min(200, Number(query.get('limit')) || 50))
+    const offset = Math.max(0, Number(query.get('offset')) || 0)
+    const r = await store.list({ limit, offset })
+    return { ok: true, items: r.items, total: r.total, limit, offset }
+  })
+
+  router.get(`${prefix}/decks/:id`, async ({ params }) => {
+    const deck = await store.get(params.id)
+    if (!deck) throw new AppError(404, 'deck-not-found', '没有这份课件')
+    return { ok: true, deck: summarizeDeck(deck), doc: deck.doc }
+  })
+
+  router.put(`${prefix}/decks/:id`, async ({ params, body }) => {
+    const current = await store.get(params.id)
+    if (!current) throw new AppError(404, 'deck-not-found', '没有这份课件')
+    const patch = {}
+    if (body.doc !== undefined) {
+      if (!body.doc || typeof body.doc !== 'object' || !Array.isArray(body.doc.slides)) {
+        throw new AppError(400, 'bad-doc', 'doc 必须是带 slides 数组的文档对象')
+      }
+      patch.doc = body.doc
+    }
+    if (body.title !== undefined) patch.title = asString(body.title, 200).trim() || current.title
+    if (!Object.keys(patch).length) throw new AppError(400, 'nothing-to-update', '没有要保存的内容')
+    const next = await store.update(params.id, patch)
+    log(`deck ${params.id} saved v${next.version}`)
+    return { ok: true, deck: summarizeDeck(next), updatedAt: next.updatedAt, version: next.version }
+  })
+
+  router.delete(`${prefix}/decks/:id`, async ({ params }) => {
+    const removed = await store.remove(params.id)
+    if (!removed) throw new AppError(404, 'deck-not-found', '没有这份课件')
+    return { ok: true, deleted: params.id }
+  })
+}
+
+export { readOutlineInput }

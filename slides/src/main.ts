@@ -21,6 +21,7 @@ import { buildSlidePreview } from './preview'
 import { APP_VERSION, checkForUpdates, buildUpdatedFile, applyUpdate, sandboxed } from './update'
 import { i18nApi, t, applyDirection } from './i18n'
 import { parseDoc, type WizDeckDoc, type TextElement } from './model'
+import { openServerDeck, setServerDeckId } from './serverdoc'
 import { compactJson } from './compact'
 import { parseDocInputReport, fitAutoHeights, restack, type LoadReport } from './compactload'
 import { guardOpenedDoc } from './restoregate'
@@ -108,6 +109,11 @@ applyDirection()
 
 const embedded = readEmbeddedDoc()
 const envelope = embedded ? parseEnvelope(embedded) : null
+/* A front end served by the server opens a deck by id: `/?deck=dk_…`.
+   This is the normal path in the front-end/back-end deployment — the document
+   still arrives as FOREIGN input and goes through the same gate as any other
+   opened file (parseDoc + guardOpenedDoc). */
+const deckFromUrl = new URLSearchParams(location.search).get('deck')
 if (envelope) {
   // Published BEFORE the gate, synchronously: the shell's loader decides the
   // app mounted by reading window.wizdeck as soon as this script returns, and an
@@ -117,6 +123,8 @@ if (envelope) {
   // replaces it wholesale after unlock.
   publishApi({ format: 'wizdeck/slides', locked: true })
   void passwordGate()
+} else if (deckFromUrl) {
+  void bootFromServer(deckFromUrl)
 } else {
   const parsed = embedded ? parseDoc(embedded) : null
   // the file's own document, guarded by value, keys and identity kept
@@ -126,6 +134,36 @@ if (envelope) {
   // downstream the two are indistinguishable, and the difference is what stops
   // the return gate appearing over real work.
   bootWith(parsed || starterDoc(), !parsed)
+}
+
+/**
+ * Open a deck the server holds. The document is foreign input even though it
+ * came from our own back end: a deck can be written by a generator, imported
+ * from PowerPoint, or edited elsewhere and saved back — so it goes through the
+ * same gate as a dragged-in file, and it keeps ITS OWN identity (docId) because
+ * this is not "replace the open document", it is "open this document".
+ */
+async function bootFromServer(id: string) {
+  try {
+    const r = await openServerDeck(id)
+    const doc = parseDoc(JSON.stringify(r.doc))
+    if (!doc) throw new Error(t('这份课件读不出来'))
+    reportGuard(guardOpenedDoc(doc))
+    setServerDeckId(r.deck.id, doc.docId)
+    bootWith(doc)
+    document.title = deckWindowTitle(doc.title || '')
+  } catch (e) {
+    console.warn('[wizdeck] opening deck failed:', e)
+    setServerDeckId('')
+    bootWith(starterDoc(), true)
+    /* Say it where the splash was: a silent fall back to the starter deck
+       reads as "the deck vanished". */
+    const bar = document.createElement('div')
+    bar.className = 'ed-toast'
+    bar.textContent = t('打不开这份课件：{msg}', { msg: String((e as Error)?.message || e).slice(0, 120) })
+    document.body.appendChild(bar)
+    setTimeout(() => bar.remove(), 6000)
+  }
 }
 
 /** Encrypted file: ask for the password (looping on failure), then boot. */
@@ -296,7 +334,7 @@ document.title = deckWindowTitle(doc.title)
 if (doc.fonts?.length) injectFonts(doc)
 
 const store = new Store(doc)
-const editor = new Editor(document.getElementById('app')!, store)
+const editor = new Editor(document.getElementById('app')!, store, { showStart: docIsFresh })
 
 // A returning visitor who saved from this origin before is told so, rather
 // than handed a silent blank starter that reads as lost work. No-ops off the
@@ -443,8 +481,8 @@ publishApi({
    * The deck as ppt-master CONTRACT SVG — one page per slide.
    *
    * This is the high-fidelity way out: the pages carry native-table,
-   * native-chart and native-formula markers, and the local bridge's
-   * PowerPoint compiler turns them into a .pptx whose tables, charts and
+   * native-chart and native-formula markers, and the server's PowerPoint
+   * compiler turns them into a .pptx whose tables, charts and
    * equations stay editable in PowerPoint. The pages are also a plain,
    * inspectable description of the deck — an agent can read one instead of
    * guessing at the model.

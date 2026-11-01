@@ -14,11 +14,10 @@ import {
   type ChartElement, type ShapeKind, type Slide, type SlideElement, type TableElement } from '../model'
 import { THEME_CHOICES, setTheme, themeChoice } from '../../../kernel/src/theme.ts'
 import { ENDPOINTS } from '../../../kernel/src/endpoints.ts'
-import { probeBridge, importPptxFile, exportPptxDoc, compileContractSvgs, downloadBlob, pickPptxFile, generateDeck, type GenerateRequest } from '../pptxbridge'
+import { serverStatus, importPptxFile, exportPptxDoc, compileContractSvgs, exportHtmlDoc, downloadBlob, pickPptxFile } from '../api'
 import { showStartScreen, rememberLastSession, lastSession } from '../startscreen'
-import {
-  aiBlockHtml, fillAiBlock, fillAiDefault, readAiBlock, persistAiChoice,
-} from '../genform'
+import { createWizard, type WizardApplyMeta } from '../genwizard'
+import { setServerDeckId, openServerDeck, scheduleServerSync } from '../serverdoc'
 import { docToContractSvgs } from '../svgexport'
 import { brandLogoImg, brandMarkSvg } from '../brand'
 import type { InPlaceOutcome } from '../update'
@@ -110,25 +109,16 @@ const SHAPE_MENU: Array<{ kind: ShapeKind; label: string; icon: string; heads?: 
 ]
 
 /**
- * The PowerPoint converter on the site (wizdeck/convert's page, #589): one page,
- * in and out. LINKS, not features of this file: the conversion needs the
- * network, and a saved deck never loads anything on its own, so each entry
- * opens the page in a new tab and says so in its tooltip. Slides' release
- * carries the site, so the entries and the page ship together. Import opens
- * the page straight on its .pptx side; the old /import path still redirects
- * there for shells that predate this.
- */
-/**
- * The web converter, when this build has a site to host it on.
+ * PowerPoint in and out, through the back end.
  *
- * EMPTY by default (kernel/src/endpoints.ts): a self-hosted WizDeck has no
- * public site, and the two menu items that pointed there would open a page
- * that is not ours. When they are empty the SAME two actions do their work
- * IN THE APP — through the local bridge (slides/src/pptxbridge.ts) — which is
- * also the path that keeps the deck on this machine.
+ * 改造前这里有两个「站点地址」常量：配了站点就把用户送到别人的转换页上。
+ * 现在没有那个分支了 —— 前后端分离以后，转换是**这台服务器的**能力
+ * （slides/src/api.ts → /api/v1/exports/pptx）。于是：
+ *
+ *   · 菜单项永远指向本机后端，不再有「打开一个不属于我们的页面」这条路；
+ *   · 能不能用是运行时的问题（后端有没有装 esbuild / Python），由 /health
+ *     回答；菜单只列能力，动作当场问。
  */
-export const IMPORT_PPTX_URL = ENDPOINTS.siteBase ? `${ENDPOINTS.siteBase}/convert?from=pptx` : ''
-export const EXPORT_PPTX_URL = ENDPOINTS.siteBase ? `${ENDPOINTS.siteBase}/convert` : ''
 
 /**
  * May this copy write? An ALLOWLIST that fails closed: a deck with no live
@@ -200,6 +190,9 @@ export class Editor {
   constructor(
     private root: HTMLElement,
     private store: Store,
+    /** showStart: 打开首屏生成工位。空壳/首次启动为真；从文件、服务端课件
+     *  或只读副本打开时为假 —— 那些时候用户要的是那份稿子，不是工作台。 */
+    private opts: { showStart?: boolean } = {},
   ) {
     this.build()
     this.wireKeyboard()
@@ -233,11 +226,14 @@ export class Editor {
     /* The generation workbench is the first thing an editable boot shows:
        topic in, deck out, straight into this editor. Audience and player files
        never construct an Editor, so they never see it. */
-    void showStartScreen({
-      size: () => this.store.doc.size,
-      generate: (req, onFail) => this.generateIntoDeck(req, onFail),
-      continueLast: () => this.continueLastSession(),
-    })
+    if (this.opts.showStart !== false) {
+      void showStartScreen({
+        size: () => this.store.doc.size,
+        apply: (doc, meta) => this.applyGeneratedDeck(doc, meta),
+        openDeck: (id) => this.openServerDeck(id),
+        continueLast: () => this.continueLastSession(),
+      })
+    }
   }
 
   /** wire the live-collaboration session (avatars, remote selections, relay) */
@@ -1038,42 +1034,24 @@ export class Editor {
       item(ICONS.code, t('Replace from JSON…'),
         t('Paste edited document JSON to replace this deck’s content — ⌘Z undoes.'),
         () => this.openReplaceJson())
-      /* 生成：主题 → compact 文档（layout + role，模型不写坐标）→ 走上面同一
-         条 Replace 闸门落地，所以生成完就是普通课件，就地能改。密钥和上游请求
-         都留在本地桥里，构建出的单文件仍然不带任何外部端点。 */
+      /* 生成：材料 → 摘要 + 大纲（可改）→ 课件。密钥在后端，页面从没见过它。 */
       item(ICONS.plus, t('Generate presentation…'),
-        t('Describes a topic to a model called through the local bridge, which writes the deck’s content into built-in layouts — then you edit it here, or export a native .pptx. Needs the bridge running; the key can come from its environment or from this dialog.'),
+        t('Give it material or a topic: the server summarises it into an editable outline, then writes the deck into built-in layouts — edit it here, or export a native .pptx.'),
         () => void this.openGenerateDialog())
-      // with the other import, where spaces has Import Markdown…
-      /* PowerPoint：两条路。配了站点就走网站上的转换器（上游的做法）；
-         没配站点就走本地桥 —— 零依赖、不联网、文件不离开这台电脑。 */
-      if (IMPORT_PPTX_URL) {
-        item(ICONS.importDoc, t('Import PowerPoint…'),
-          t('Opens the PowerPoint importer on WizDeck in a new tab — it turns a .pptx into a WizDeck deck. Needs an internet connection.'),
-          () => { window.open(IMPORT_PPTX_URL, '_blank', 'noopener,noreferrer') })
-      } else {
-        item(ICONS.importDoc, t('Import PowerPoint…'),
-          t('Reads a .pptx through the local bridge and turns it into an editable deck. Nothing leaves this computer.'),
-          () => { void this.importPptxInApp() })
-      }
-      if (EXPORT_PPTX_URL) {
-        item(ICONS.exportDoc, t('Export for PowerPoint…'),
-          t('Opens the converter on WizDeck in a new tab — drop this deck’s saved file there to get a .pptx. The deck is not uploaded. Needs an internet connection.'),
-          () => { window.open(EXPORT_PPTX_URL, '_blank', 'noopener,noreferrer') })
-      } else {
-        item(ICONS.exportDoc, t('Export for PowerPoint…'),
-          t('Writes a .pptx through the local bridge — real tables, real charts, real text boxes. Nothing leaves this computer.'),
-          () => { void this.exportPptxInApp() })
-        /* The second road: ppt-master. It needs the bridge's Python compiler,
-           and it buys native equations and custGeom paths — the things the
-           zero-dependency writer cannot do. The item is always there (the
-           menu is built once, and whether a bridge is running is a question
-           for the moment, not for the menu); the ACTION checks the bridge
-           and says a plain sentence when the compiler is not there. */
-        item(ICONS.exportDoc, t('Export high-fidelity PowerPoint…'),
-          t('Writes a .pptx through the local bridge’s PowerPoint compiler — native equations, editable tables and charts. Needs the bridge to have Python with python-pptx.'),
-          () => { void this.exportPptxHighFidelity() })
-      }
+      /* PowerPoint：三条路线。导入与零依赖导出随时可用；高保真那条要后端的
+         Python，买到原生公式。菜单只列能力，能不能用由动作当场问 /health。 */
+      item(ICONS.importDoc, t('Import PowerPoint…'),
+        t('Reads a .pptx on the server and turns it into an editable deck — tables and charts become editable elements, not pictures.'),
+        () => { void this.importPptxInApp() })
+      item(ICONS.exportDoc, t('Export for PowerPoint…'),
+        t('Writes a .pptx on the server — real tables, real charts, real text boxes.'),
+        () => { void this.exportPptxInApp() })
+      item(ICONS.exportDoc, t('Export high-fidelity PowerPoint…'),
+        t('Writes a .pptx through ppt-master — native equations, editable tables and charts. Needs Python with python-pptx on the server.'),
+        () => { void this.exportPptxHighFidelity() })
+      item(ICONS.exportDoc, t('导出单文件 .wizdeck.html…'),
+        t('把当前课件导出成一个自包含的 HTML：双击可用、可离线打开、可当附件发出去。'),
+        () => { void this.exportSingleFile() })
       item(ICONS.template, t('Start from scratch…'),
         t('Replace every slide with one blank slide. Keeps the deck’s theme, name and live session — ⌘Z undoes.'),
         () => this.startFromScratch())
@@ -1331,46 +1309,57 @@ export class Editor {
   }
 
   /**
-   * Topic → a generated deck, asked of the local bridge.
+   * 生成结果落进编辑器：服务端 → 不可信闸门 → replaceDoc。
    *
-   * The bridge calls the model and holds the key; this asks, and then hands the
-   * COMPACT document it gets back to the SAME intake as "Replace from JSON…" —
-   * so the untrusted gate, the layout instantiation and the fit-to-text
-   * measuring all run, and what lands in the store is an ordinary deck:
-   * editable here, undoable, savable. Identity stays this file's (docId, live
-   * session, file mode) — content is imported, identity is not.
+   * 首屏与 ⋯ 对话框共用这一条，所以「生成完直接可编辑」只有一处实现。服务端
+   * 返回的是 COMPACT 文档（layout + role，没有坐标），和「Replace from JSON…」
+   * 走同一道闸门：展开版式、量文字高度、逐键重建模型。身份仍然属于当前文件
+   * （docId / 协作会话 / 文件模式）—— 内容被导入，身份不被导入。
    */
-  /**
-   * 生成并落进编辑器：桥 → 不可信闸门 → replaceDoc。首屏与 ⋯ 对话框共用这一条，
-   * 所以「生成完直接可编辑」只有一处实现。失败调 onFail（成句中文），不抛。
-   */
-  private async generateIntoDeck(req: GenerateRequest, onFail: (msg: string) => void): Promise<boolean> {
+  private applyGeneratedDeck(doc: unknown, meta: WizardApplyMeta): boolean {
+    const parsed = parseDocInputReport(JSON.stringify(doc), { live: this.store.doc })
+    if (!parsed) {
+      this.toast(t('生成结果不是可用文档'))
+      return false
+    }
+    const dropped = parsed.report.dropped.length
+    /* validate()'s findings ride in the load report. A generated deck can
+       overflow a layout frame by one line and look fine, so the count is said
+       out loud here rather than left for the console. */
+    const counts = parsed.report.findings.counts
+    const notes = meta.warnings.length + dropped + counts.error + counts.warning
+    if (notes) {
+      console.info('[wizdeck] generated deck report', {
+        fromModel: meta.warnings, dropped: parsed.report.dropped, findings: parsed.report.findings,
+      })
+    }
+    this.store.replaceDoc(parsed.doc)
+    /* 这份稿子在服务端已经有一份了：之后 ⌘S 与自动保存都对着它，而不是让人
+       再下载一个文件。（setServerDeckId 同时记住 docId —— 文档换了身份，
+       这份关联就自动失效，见 serverdoc.ts。） */
+    setServerDeckId(meta.id, parsed.doc.docId)
+    void rememberLastSession(this.store.doc)
+    this.toast(notes
+      ? t('Generated {n} slides · {m} layout notes — see console', { n: String(meta.slides), m: String(notes) })
+      : t('Generated {n} slides — ⌘Z undoes', { n: String(meta.slides) }))
+    return true
+  }
+
+  /** 首屏列表里打开一份服务端课件（内容仍是外来输入，走同一道闸门）。 */
+  private async openServerDeck(id: string): Promise<boolean> {
     try {
-      const r = await generateDeck(req)
+      const r = await openServerDeck(id)
       const parsed = parseDocInputReport(JSON.stringify(r.doc), { live: this.store.doc })
       if (!parsed) {
-        onFail(t('生成结果不是可用文档'))
+        this.toast(t('这份课件打不开'))
         return false
       }
-      const dropped = parsed.report.dropped.length
-      /* validate()'s findings ride in the load report. A generated deck can
-         overflow a layout frame by one line and look fine, so the count is
-         said out loud here rather than left for the console. */
-      const counts = parsed.report.findings.counts
-      const notes = r.warnings.length + dropped + counts.error + counts.warning
-      if (notes) {
-        console.info('[wizdeck] generated deck report', {
-          fromModel: r.warnings, dropped: parsed.report.dropped, findings: parsed.report.findings,
-        })
-      }
       this.store.replaceDoc(parsed.doc)
-      void rememberLastSession(this.store.doc)
-      this.toast(notes
-        ? t('Generated {n} slides · {m} layout notes — see console', { n: String(r.slides), m: String(notes) })
-        : t('Generated {n} slides — ⌘Z undoes', { n: String(r.slides) }))
+      setServerDeckId(r.deck.id, parsed.doc.docId)
+      this.toast(t('已打开：{title}', { title: r.deck.title || '' }))
       return true
     } catch (e) {
-      onFail(errMessage(e).slice(0, 160))
+      this.toast(t('打不开这份课件：{msg}', { msg: errMessage(e).slice(0, 120) }))
       return false
     }
   }
@@ -1386,132 +1375,49 @@ export class Editor {
     return true
   }
 
+  /**
+   * ⋯ → Generate presentation…：与服务端「两阶段」同一个组件。
+   *
+   * 首屏的生成工位与这里共用 genwizard.ts，所以「材料 → 大纲 → 课件」只有一份
+   * 实现。成稿直接落进当前编辑器，⌘Z 可以整份退回。
+   */
   private async openGenerateDialog() {
-    const status = await probeBridge()
+    const status = await serverStatus()
     if (!status.ok) {
-      this.toast(t('生成需要本地桥：在项目目录运行 node bridge/serve.mjs'))
+      this.toast(t('生成需要后端服务：在项目目录运行 npm start'))
       return
     }
-    /* The bridge's own environment is the shared/deployment way in; when it is
-       not set the dialog collects the three fields and sends them with the
-       request. Either way the page only ever talks to the loopback bridge. */
-    const showAi = !status.aiDefault
-    const dlg = document.createElement('dialog')
-    dlg.className = 'ed-gendialog'
-    dlg.innerHTML =
-      `<h2>${t('Generate presentation').replace(/…$/, '')}</h2>` +
-      `<p>${t('内容由本地桥调用模型生成，排版交给内置版式。生成完就是一份普通课件，可以直接在这里改。')}</p>` +
-      `<label>${t('Topic')}<input class="gen-topic" type="text" placeholder="${t('例如：面向管理层的 2026 产品路线图')}"></label>` +
-      `<label>${t('Slides')}<input class="gen-pages" type="number" min="3" max="30" value="8"></label>` +
-      `<label>${t('Extra instructions')}<textarea class="gen-brief" rows="3" placeholder="${t('可选：受众、语气、必须包含的数据或章节')}"></textarea></label>` +
-      `<div class="ed-genout">` +
-        `<label><input type="radio" name="gen-out" class="out-deck" checked><span>${t('落成课件（可继续编辑）')}</span></label>` +
-        `<label><input type="radio" name="gen-out" class="out-pptx"><span>${t('再导出 .pptx（ppt-master 原生编译）')}</span></label>` +
-      `</div>` +
-      aiBlockHtml(showAi) +
-      `<div class="ed-generr"></div>` +
-      `<div class="ed-dialog-actions"><button class="cancel">${t('Cancel')}</button>` +
-      `<button class="ok ed-primary">${t('Generate')}</button></div>`
-    document.body.appendChild(dlg)
-    fillAiDefault(dlg, status.aiModel || '')
-    /* Saved values are assigned, never interpolated — the settings may hold a
-       key, and this is an innerHTML-built tree. */
-    fillAiBlock(dlg)
-    const topic = dlg.querySelector<HTMLInputElement>('.gen-topic')!
-    const pages = dlg.querySelector<HTMLInputElement>('.gen-pages')!
-    const brief = dlg.querySelector<HTMLTextAreaElement>('.gen-brief')!
-    const outPptx = dlg.querySelector<HTMLInputElement>('.out-pptx')!
-    const err = dlg.querySelector<HTMLElement>('.ed-generr')!
-    const okB = dlg.querySelector<HTMLButtonElement>('.ok')!
-    const cancelB = dlg.querySelector<HTMLButtonElement>('.cancel')!
-    /* A deck that arrives after the dialog is gone has nowhere to go — the
-       person may already be editing something else. So the result is dropped
-       rather than applied, and nothing half-finished is left on screen. */
-    let open = true
-    const done = () => {
-      open = false
-      dlg.close()
-      dlg.remove()
+    if (!status.canGenerate) {
+      this.toast(t('后端还没有配置模型：设置 WIZDECK_AI_BASE_URL / WIZDECK_AI_API_KEY / WIZDECK_AI_MODEL 后重启服务'))
+      return
     }
-    cancelB.addEventListener('click', done)
-    dlg.addEventListener('cancel', done)
-    okB.addEventListener('click', () => {
-      const subject = topic.value.trim()
-      if (!subject) {
-        err.textContent = t('请先写一个主题')
-        topic.focus()
-        return
-      }
-      const picked = readAiBlock(dlg, showAi)
-      if (picked.error) {
-        err.textContent = picked.error
-        return
-      }
-      if (picked.ai) persistAiChoice(dlg, picked.ai)
-      err.textContent = ''
-      /* No spinner: the button says what is happening and cannot be pressed
-         twice. Esc still walks away from the wait. */
-      okB.disabled = true
-      cancelB.disabled = true
-      const toPptx = outPptx.checked
-      okB.textContent = toPptx ? t('Generating and compiling…') : t('Generating…')
-      const restore = () => {
-        okB.disabled = false
-        cancelB.disabled = false
-        okB.textContent = t('Generate')
-      }
-      const fail = (msg: string) => {
-        if (!open) return
-        restore()
-        err.textContent = msg
-      }
-      void (async () => {
-        const ok = await this.generateIntoDeck({
-          topic: subject,
-          pages: Number(pages.value) || 8,
-          brief: brief.value.trim(),
-          size: this.store.doc.size,
-          ai: picked.ai,
-        }, fail)
-        if (!ok) return
-        if (!toPptx) {
-          done()
-          return
-        }
-        /* The second leg is the existing high-fidelity road: the deck is
-           measured into ppt-master's contract SVG, and the bridge's Python
-           compiler writes real text boxes, tables and charts. */
-        if (!status.python) {
-          done()
-          this.toast(t('生成完成，但桥没有 Python 编译器，未导出 .pptx'))
-          return
-        }
-        okB.textContent = t('Writing the PowerPoint file…')
-        try {
-          const { slides, warnings } = await docToContractSvgs(this.store.doc, {
-            onProgress: (i, n) => { if (open) okB.textContent = t('Measuring the deck… {i} / {n}', { i: String(i), n: String(n) }) },
-          })
-          if (!slides.length) {
-            done()
-            this.toast(t('PPTX 导出失败：没有可导出的页面'))
-            return
-          }
-          const c = await compileContractSvgs(
-            slides.map((s) => ({ name: s.name, svg: s.svg })),
-            this.store.doc.title || 'wizdeck',
-            this.store.doc.size,
-            warnings,
-          )
-          downloadBlob(c.blob, c.fileName)
-          done()
-          this.toast(t('Generated {n} slides and wrote {f}', { n: String(slides.length), f: c.fileName }))
-        } catch (e) {
-          fail(errMessage(e).slice(0, 160))
-        }
-      })()
-    })
+    const dlg = document.createElement('dialog')
+    dlg.className = 'ed-gendialog ed-gendialog-wide'
+    const head = document.createElement('h2')
+    head.textContent = t('生成演示文稿')
+    const host = document.createElement('div')
+    host.className = 'ed-genhost'
+    const wizard = createWizard({
+      size: () => this.store.doc.size,
+      apply: (doc, meta) => {
+        const ok = this.applyGeneratedDeck(doc, meta)
+        if (ok) { dlg.close(); dlg.remove() }
+        return ok
+      },
+    }, status)
+    host.appendChild(wizard.el)
+    const actions = document.createElement('div')
+    actions.className = 'ed-dialog-actions'
+    const cancel = document.createElement('button')
+    cancel.className = 'cancel'
+    cancel.textContent = t('取消')
+    cancel.addEventListener('click', () => { dlg.close(); dlg.remove() })
+    actions.appendChild(cancel)
+    dlg.addEventListener('cancel', () => dlg.remove())
+    dlg.append(head, host, actions)
+    document.body.appendChild(dlg)
     dlg.showModal()
-    topic.focus()
+    wizard.focus()
   }
 
   /** Set or change the encryption password (double-entry dialog). */
@@ -1570,15 +1476,16 @@ export class Editor {
     })
   }
 
-  /* ── PowerPoint：本地桥（零依赖路线） ──────────────────────────────────
+  /* ── PowerPoint：后端的两条路线 ────────────────────────────────────────
      导入：.pptx → 文档模型（表格/图表/形状/文字都落成可编辑元素）
      导出：文档模型 → .pptx（真表格 / 真图表 / 真文本框）
-     两条都走本机服务，不联网、不上传。桥没起时把启动命令说出来。 */
+     高保真：合同 SVG → ppt-master（原生公式 / custGeom），需要后端的 Python
+     文件不经过浏览器内存，大课件不会把标签页撑爆。 */
 
   private async importPptxInApp() {
-    const status = await probeBridge()
+    const status = await serverStatus()
     if (!status.ok || !status.canImport) {
-      this.toast(t('PPTX 导入需要本地桥：在项目目录运行 node bridge/serve.mjs'))
+      this.toast(status.reason || t('PPTX 导入需要后端服务：在项目目录运行 npm start'))
       return
     }
     const file = await pickPptxFile()
@@ -1595,6 +1502,9 @@ export class Editor {
         return
       }
       this.store.replaceDoc(parsed.doc)
+      /* 导入的是别人的稿子，不是这份服务端课件的更新：解除关联，⌘S 回到
+         写文件，而不是把导入内容覆盖到原课件上。 */
+      setServerDeckId('')
       const dropped = parsed.report.dropped.length
       this.toast(t('Imported {n} slides from PowerPoint{dropped}',
         { n: String(r.slides), dropped: dropped ? ` · ${dropped} fields dropped` : '' }))
@@ -1605,9 +1515,9 @@ export class Editor {
   }
 
   private async exportPptxInApp() {
-    const status = await probeBridge()
+    const status = await serverStatus()
     if (!status.ok || !status.canExport) {
-      this.toast(t('PPTX 导出需要本地桥：在项目目录运行 node bridge/serve.mjs'))
+      this.toast(status.reason || t('PPTX 导出需要后端服务：在项目目录运行 npm start'))
       return
     }
     this.toast(t('Writing the PowerPoint file…'))
@@ -1622,22 +1532,20 @@ export class Editor {
   }
 
   /**
-   * The high-fidelity way out: the model → contract SVG → ppt-master.
+   * 高保真那条路：模型 → 合同 SVG → ppt-master。
    *
-   * The default export writes the .pptx with the zero-dependency writer, which
-   * needs no Python. This one routes the deck through ppt-master, so the
-   * result carries native equations and custGeom paths — and it needs the
-   * bridge's Python compiler. When the compiler is not there the menu says so
-   * instead of failing halfway.
+   * 默认导出用零依赖写入器，不需要 Python；这一条把课件交给 ppt-master，换来
+   * 原生公式与 custGeom 路径。后端的 Python 不在时它明说缺什么，而不是失败
+   * 到一半。
    */
   private async exportPptxHighFidelity() {
-    const status = await probeBridge()
+    const status = await serverStatus()
     if (!status.ok) {
-      this.toast(t('PPTX 导出需要本地桥：在项目目录运行 node bridge/serve.mjs'))
+      this.toast(status.reason || t('PPTX 导出需要后端服务：在项目目录运行 npm start'))
       return
     }
     if (!status.python) {
-      this.toast(t('高保真导出需要本地桥的 Python 编译器（装有 python-pptx 的解释器）'))
+      this.toast(t('高保真导出需要后端的 Python 编译器（装有 python-pptx 的解释器，WIZDECK_PYTHON）'))
       return
     }
     this.toast(t('Measuring the deck…'))
@@ -1665,6 +1573,19 @@ export class Editor {
     } catch (e) {
       console.error(e)
       this.toast(t('PPTX 导出失败：{msg}', { msg: errMessage(e).slice(0, 120) }))
+    }
+  }
+
+  /** 导出单文件 .wizdeck.html：一个文件、双击可用、可离线、可当附件。 */
+  private async exportSingleFile() {
+    this.toast(t('正在打包单文件…'))
+    try {
+      const r = await exportHtmlDoc(this.store.doc, this.store.doc.title || 'wizdeck')
+      downloadBlob(r.blob, r.fileName)
+      this.toast(t('单文件已导出：{f}', { f: r.fileName }))
+    } catch (e) {
+      console.error(e)
+      this.toast(t('单文件导出失败：{msg}', { msg: errMessage(e).slice(0, 120) }))
     }
   }
 
@@ -3001,6 +2922,9 @@ export class Editor {
     this.noticeIfCannotWriteInPlace()
     this.noticeIfJustUpdated()
     this.store.on('doc', () => this.scheduleAutosave())
+    /* 服务端同步与崩溃恢复同一个触发点：有服务端身份的课件才真的发请求，
+       没有身份时 scheduleServerSync 直接返回（见 serverdoc.ts）。 */
+    this.store.on('doc', () => this.scheduleServerDocSync())
     onRecoveryOff((docId) => this.noticeRecoveryOff(docId))
   }
 
@@ -3028,6 +2952,15 @@ export class Editor {
     if (this.store.doc.readonly) return
     clearTimeout(this.autosaveTimer)
     this.autosaveTimer = window.setTimeout(() => { void this.runAutosave() }, 2500)
+  }
+
+  /**
+   * 把编辑同步回服务端（有服务端身份时）。防抖 2 秒，与崩溃恢复同时发生。
+   * 加密文稿不往服务端写明文 —— 那会把用户刚设的密码变成一层装饰。
+   */
+  private scheduleServerDocSync() {
+    if (this.store.doc.readonly || isBodySealed()) return
+    scheduleServerSync(() => ({ doc: this.store.doc, title: this.store.doc.title || '' }))
   }
 
   private async runAutosave() {

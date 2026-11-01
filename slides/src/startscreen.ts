@@ -1,27 +1,22 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 WizDeck authors. MIT.
 /**
- * 生成工作台首屏：每次启动都先见这一屏（主题 → 生成 → 进编辑器），
- * 本机有上一次的文稿时多一个「继续上次的文稿」。
+ * 首屏：生成工作台 + 我的课件。
  *
- * 为什么是覆盖层而不是另一条启动路径：启动闸门（加密文件、只读放映、
- * 宿主嵌入）已经决定了 bootWith 的形态，首屏只是在编辑器挂载完之后盖上去的
- * 一层 UI，闸门说不能编辑的文档（readonly / 放映副本）根本不会调用这里。
+ * 这是「前后端架构」下第一屏的样子：
+ *   · 左边是两阶段表单（材料 → 大纲 → 课件），产物直接落进编辑器；
+ *   · 右边是服务端仓库里的课件列表（打开 / 删除），以及「继续上次」
+ *     —— 后者读的是浏览器本地的崩溃恢复快照，和仓库不是一回事。
  *
- * 「上一次的文稿」存在内核的崩溃恢复库里（kernel/src/autosave.ts），用一个
- * 合成 docId 作键：那份代码已经处理了 IndexedDB 缺失、宿主拒收、30 天清理，
- * 而恢复横幅查的是当前文档自己的 docId，两边不会互相看见。
+ * 服务端连不上时**不假装能用**：表单上方一行说明，按钮禁用，并给出启动命令。
+ * 这比一个点了没反应的按钮诚实。
  */
 import { t } from './i18n.ts'
-import { getRecovery, putRecovery, type Snapshot } from './autosave.ts'
-import {
-  aiBlockHtml, fillAiBlock, fillAiDefault, readAiBlock, persistAiChoice,
-  GEN_THEMES, GEN_THEME_LABEL, GEN_THEME_SWATCH, GEN_TONES, GEN_LANGS,
-  type GenTheme,
-} from './genform.ts'
-import { probeBridge, type GenerateRequest } from './pptxbridge.ts'
-import type { WizDeckDoc } from './model.ts'
 import { brandMarkSvg } from './brand.ts'
+import { getRecovery, putRecovery, type Snapshot } from './autosave.ts'
+import { listDecks, deleteDeck, serverStatus, type DeckSummary } from './api.ts'
+import { createWizard, type WizardApplyMeta } from './genwizard.ts'
+import type { WizDeckDoc } from './model.ts'
 
 /** 合成 docId：只作「上一次文稿」的键，永远不是真文档的身份。 */
 const LAST_DOCID = 'wizdeck:last-session'
@@ -37,154 +32,169 @@ export async function lastSession(): Promise<Snapshot | null> {
 export interface StartScreenApi {
   /** 当前文稿的页面尺寸：数据页画框按它缩放 */
   size(): { width: number; height: number }
-  /** 生成并落进编辑器；失败调 onFail（成句中文）并返回 false */
-  generate(req: GenerateRequest, onFail: (msg: string) => void): Promise<boolean>
-  /** 把上一次的文稿落进编辑器；没有或不可用返回 false */
+  /** 生成结果落进编辑器（调用方负责闸门与 replaceDoc） */
+  apply(doc: unknown, meta: WizardApplyMeta): boolean
+  /** 打开服务端的一份课件；失败返回 false */
+  openDeck(id: string): Promise<boolean>
+  /** 恢复上一次会话的文稿 */
   continueLast(): Promise<boolean>
 }
 
-const SAMPLES = [
-  'A product methodology for the AI era',
-  'New-energy vehicles going overseas',
-  '2026 technology trends',
-]
-
 export async function showStartScreen(api: StartScreenApi): Promise<void> {
-  const status = await probeBridge()
-  const showAi = !status.aiDefault
+  const status = await serverStatus()
   const snap = await lastSession()
 
   const el = document.createElement('div')
   el.className = 'wd-start'
   el.innerHTML =
     `<aside class="wd-start-form">` +
-      `<div class="wd-start-brand">${brandMarkSvg(26, 'wd-start-mark')}<strong>WizDeck</strong><span>${t('Generation workbench')}</span></div>` +
-      `<label>${t('Presentation topic')}<textarea class="gen-topic" rows="3" placeholder="${t('例如：6 以内的乘法口诀')}"></textarea></label>` +
-      `<div class="wd-start-row">` +
-        `<label>${t('Audience')}<input class="gen-audience" type="text" placeholder="${t('Students')}"></label>` +
-        `<label>${t('Pages')}<input class="gen-pages" type="number" min="3" max="30" value="9"></label>` +
+      `<div class="wd-start-brand">${brandMarkSvg(26, 'wd-start-mark')}<strong>WizDeck</strong><span>${t('生成工作台')}</span></div>` +
+      `<div class="wd-gen-host"></div>` +
+      `<div class="wd-start-foot">` +
+        `<button type="button" class="wd-start-enter"></button>` +
+        `<span class="wd-start-entermeta"></span>` +
       `</div>` +
-      `<div class="wd-start-row">` +
-        `<label>${t('Tone')}<select class="gen-tone">${GEN_TONES.map((x) => `<option>${t(x)}</option>`).join('')}</select></label>` +
-        `<label>${t('Language')}<select class="gen-lang">${GEN_LANGS.map((x) => `<option>${x}</option>`).join('')}</select></label>` +
-      `</div>` +
-      `<div class="wd-start-themelabel">${t('Theme style')}</div>` +
-      `<div class="wd-start-themes">${GEN_THEMES.map((id, i) => themeChip(id, i === 0)).join('')}</div>` +
-      `<div class="wd-start-ailabel">${t('Model settings')}<span class="wd-start-aistate"></span></div>` +
-      aiBlockHtml(showAi) +
-      `<div class="ed-generr"></div>` +
-      `<button class="wd-start-go">${t('Generate presentation')}</button>` +
-      `<button class="wd-start-enter"></button>` +
     `</aside>` +
     `<main class="wd-start-hero">` +
       `<div class="wd-start-hero-card">` +
-        `<h1>${t('Start from a topic')}</h1>` +
-        `<p>${t('The model writes the outline and the data pages; the engine lays them out as an editable deck — real tables, real charts, exported as native PowerPoint objects.')}</p>` +
-        `<div class="wd-start-samples">${SAMPLES.map((s) => `<button type="button">${t(s)}</button>`).join('')}</div>` +
+        `<h1>${t('我的课件')}</h1>` +
+        `<p class="wd-start-lede">${t('生成的稿子都存在服务端：打开、继续改、导出原生 PowerPoint。')}</p>` +
+        `<div class="wd-decklist"></div>` +
       `</div>` +
     `</main>`
 
   document.body.appendChild(el)
-  fillAiDefault(el, status.aiModel || '')
-  fillAiBlock(el)
-  const state = el.querySelector<HTMLElement>('.wd-start-aistate')!
-  state.textContent = showAi ? '' : `· ${t('使用桥的默认模型')}`
 
-  const topic = el.querySelector<HTMLTextAreaElement>('.gen-topic')!
-  const audience = el.querySelector<HTMLInputElement>('.gen-audience')!
-  const pages = el.querySelector<HTMLInputElement>('.gen-pages')!
-  const tone = el.querySelector<HTMLSelectElement>('.gen-tone')!
-  const lang = el.querySelector<HTMLSelectElement>('.gen-lang')!
-  const err = el.querySelector<HTMLElement>('.ed-generr')!
-  const go = el.querySelector<HTMLButtonElement>('.wd-start-go')!
   const enter = el.querySelector<HTMLButtonElement>('.wd-start-enter')!
-
-  let theme: GenTheme = 'ink'
-  el.querySelectorAll<HTMLButtonElement>('.wd-start-themes button').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      theme = chip.dataset.theme as GenTheme
-      el.querySelectorAll('.wd-start-themes button').forEach((c) => c.classList.toggle('is-active', c === chip))
-    })
-  })
-  el.querySelectorAll<HTMLButtonElement>('.wd-start-samples button').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      topic.value = chip.textContent || ''
-      topic.focus()
-    })
-  })
-
-  const close = () => el.remove()
-
+  const meta = el.querySelector<HTMLElement>('.wd-start-entermeta')!
   if (snap) {
-    enter.textContent = t('Continue where you left off')
-    const meta = document.createElement('span')
-    meta.className = 'wd-start-entermeta'
-    meta.textContent = `${snap.title || t('Untitled')} · ${new Date(snap.at).toLocaleString()}`
-    enter.appendChild(meta)
+    enter.textContent = t('继续上次的文稿')
+    meta.textContent = `${snap.title || t('未命名')} · ${new Date(snap.at).toLocaleString()}`
   } else {
-    enter.textContent = t('Enter the editor without generating')
+    enter.textContent = t('不生成，直接进编辑器')
   }
   enter.addEventListener('click', () => {
     void (async () => {
-      if (!snap) { close(); return }
+      if (!snap) {
+        el.remove()
+        return
+      }
       enter.disabled = true
       const ok = await api.continueLast()
-      if (ok) close()
+      if (ok) el.remove()
       else {
         enter.disabled = false
-        err.textContent = t('上一次的文稿打不开了，已为你保留当前文稿')
+        meta.textContent = t('上一次的文稿打不开了，已为你保留当前文稿')
       }
     })()
   })
 
-  go.addEventListener('click', () => {
-    const subject = topic.value.trim()
-    if (!subject) {
-      err.textContent = t('请先写一个主题')
-      topic.focus()
-      return
-    }
-    const ai = readAiBlock(el, showAi)
-    if (ai.error) {
-      err.textContent = ai.error
-      return
-    }
-    if (ai.ai) persistAiChoice(el, ai.ai)
-    err.textContent = ''
-    /* No spinner: the button says what is happening and cannot be pressed twice. */
-    go.disabled = true
-    enter.disabled = true
-    go.textContent = t('Generating…')
-    void (async () => {
-      const ok = await api.generate({
-        topic: subject,
-        pages: Number(pages.value) || 9,
-        brief: '',
-        audience: audience.value.trim(),
-        tone: tone.value,
-        language: lang.value,
-        theme,
-        size: api.size(),
-        ai: ai.ai,
-      }, (msg) => {
-        go.disabled = false
-        enter.disabled = false
-        go.textContent = t('Generate presentation')
-        err.textContent = msg
-      })
-      if (ok) close()
-    })()
-  })
+  /* 服务端不可达：把原因摆出来，别让人对着禁用按钮猜。 */
+  if (!status.ok) {
+    const host = el.querySelector<HTMLElement>('.wd-gen-host')!
+    host.innerHTML =
+      `<div class="wd-start-offline">` +
+        `<b>${t('连不上服务端')}</b>` +
+        `<p>${escapeHtml(status.reason || '')}</p>` +
+        `<code>npm start</code>` +
+        `<p class="wd-start-offlinenote">${t('这个页面必须由 WizDeck 服务托管才能生成与导出；单文件 .wizdeck.html 仍然可以离线编辑。')}</p>` +
+      `</div>`
+  } else {
+    const wizard = createWizard(
+      {
+        size: () => api.size(),
+        apply: (doc, m) => {
+          const ok = api.apply(doc, m)
+          if (ok) el.remove()
+          return ok
+        },
+      },
+      status,
+    )
+    el.querySelector<HTMLElement>('.wd-gen-host')!.appendChild(wizard.el)
+  }
 
-  topic.focus()
+  /* 我的课件：只在服务端可用且真的读得到时显示列表。 */
+  const list = el.querySelector<HTMLElement>('.wd-decklist')!
+  if (!status.ok) {
+    list.innerHTML = `<div class="wd-decklist-empty">${t('服务端不可用，暂时看不到课件列表。')}</div>`
+  } else {
+    void renderDecks(list, api, el)
+  }
 }
 
-function themeChip(id: GenTheme, active: boolean): string {
-  const [bg, a1, a2] = GEN_THEME_SWATCH[id]
-  return (
-    `<button type="button" data-theme="${id}" class="${active ? 'is-active' : ''}" title="${t(GEN_THEME_LABEL[id])}">` +
-    `<span class="wd-start-swatch"><i style="background:${bg}"></i><i style="background:${a1}"></i><i style="background:${a2}"></i></span>` +
-    `<span class="wd-start-themename">${t(GEN_THEME_LABEL[id])}</span>` +
-    `</button>`
-  )
+async function renderDecks(host: HTMLElement, api: StartScreenApi, screen: HTMLElement) {
+  let decks: DeckSummary[] = []
+  try {
+    decks = await listDecks(30)
+  } catch (e) {
+    host.innerHTML = `<div class="wd-decklist-empty">${escapeHtml((e as Error).message)}</div>`
+    return
+  }
+  if (!decks.length) {
+    host.innerHTML = `<div class="wd-decklist-empty">${t('还没有课件。左边给一段材料，先生成一份大纲。')}</div>`
+    return
+  }
+  host.innerHTML = decks
+    .map(
+      (d) =>
+        `<div class="wd-deck" data-id="${escapeAttr(d.id)}">` +
+          `<div class="wd-deck-main">` +
+            `<div class="wd-deck-title">${escapeHtml(d.title || t('未命名演示'))}</div>` +
+            `<div class="wd-deck-meta">${d.slides} ${t('页')} · ${escapeHtml(shortTime(d.updatedAt))}${d.source && d.source.topic ? ` · ${escapeHtml(d.source.topic)}` : ''}</div>` +
+          `</div>` +
+          `<div class="wd-deck-actions">` +
+            `<button type="button" class="wd-deck-open ed-primary">${t('打开')}</button>` +
+            `<button type="button" class="wd-deck-del" title="${escapeAttr(t('删除'))}">×</button>` +
+          `</div>` +
+        `</div>`,
+    )
+    .join('')
+
+  host.querySelectorAll<HTMLElement>('.wd-deck').forEach((row) => {
+    const id = row.dataset.id || ''
+    row.querySelector<HTMLButtonElement>('.wd-deck-open')?.addEventListener('click', () => {
+      void (async () => {
+        const btn = row.querySelector<HTMLButtonElement>('.wd-deck-open')!
+        btn.disabled = true
+        btn.textContent = t('打开中…')
+        const ok = await api.openDeck(id)
+        if (ok) screen.remove()
+        else {
+          btn.disabled = false
+          btn.textContent = t('打开')
+        }
+      })()
+    })
+    row.querySelector<HTMLButtonElement>('.wd-deck-del')?.addEventListener('click', () => {
+      void (async () => {
+        try {
+          await deleteDeck(id)
+          row.remove()
+        } catch (e) {
+          console.warn('[wizdeck] delete failed:', e)
+        }
+      })()
+    })
+  })
+}
+
+function shortTime(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const now = Date.now()
+  const diff = now - d.getTime()
+  if (diff < 60_000) return t('刚刚')
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} ${t('分钟前')}`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} ${t('小时前')}`
+  return d.toLocaleDateString()
+}
+
+function escapeHtml(s: string): string {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function escapeAttr(s: string): string {
+  return escapeHtml(s).replace(/"/g, '&quot;')
 }

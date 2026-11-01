@@ -38,8 +38,9 @@ Carried in: `vendor/ppt-master-main/`
 
 Upstream project: <https://github.com/hugohe3/ppt-master>
 
-**Unmodified.** It is the high-fidelity compiler behind the bridge's
-`/compile-svg` and `/decompile-pptx` endpoints.
+**Unmodified.** It is the high-fidelity compiler behind the server's
+`/api/v1/exports/pptx-native` and `/api/v1/imports/pptx-svg` endpoints
+(formerly the bridge's `/compile-svg` and `/decompile-pptx`).
 
 ## WizDeck's own work
 
@@ -47,18 +48,53 @@ Copyright (c) 2026 WizDeck authors, MIT.
 
 Everything listed in the table above, plus:
 
-* `bridge/serve.mjs` — the `/pptx-import` and `/pptx-export` endpoints, and the
-  bridge's health report for the TypeScript converter.
-* `bridge/lib/convert.mjs` — bundles the TypeScript converter with esbuild so
-  Node can load it (its import graph uses extensionless relative imports, which
-  the bundler resolves and Node's ESM loader does not).
-* `slides/src/pptxbridge.ts` — the shell's side of the local bridge.
-* `scripts/lib/bridge.mjs` — the bridge's lifecycle for the rigs: probe first,
-  start it if it is not there, stop it afterwards. A test that assumes a
-  running bridge fails with "cannot connect" and hides the real cause.
-* `scripts/test-shell-boot.mjs` · `scripts/test-bridge-pptx.mjs` ·
-  `scripts/test-formula-import.mjs` · `scripts/test-hifidelity-export.mjs` —
-  the acceptance rigs for this project's own claims.
+* `server/` — the back end, which replaced the local bridge in 1.1 **without
+  changing what the converter does**. It is layered so it can be embedded:
+  `server/core/` is framework-free (no HTTP imports at all), `server/api/` is the
+  HTTP adapter, `server/http/` is a zero-dependency router/body/respond/static
+  layer. `createApp()` returns a plain `(req, res)` handler, so an Express or
+  Connect host mounts it as-is, and a host that wants no HTTP at all imports
+  `server/core/*` directly. See `server/README.md`.
+* `server/core/build-deck.mjs` — the generation vocabulary and deck builder,
+  moved from `bridge/lib/generate.mjs` unchanged in behaviour: layout vocabulary,
+  data-page frames scaled to the deck size, and the composition thresholds that
+  demote a table/chart/stats page that cannot carry its content.
+* `server/core/summarize.mjs` + `server/core/pipeline.mjs` — the two-stage
+  generation (material → summary + editable outline → deck). New in 1.1.
+* `server/core/ai.mjs` — the OpenAI-compatible client, the endpoint allow-list
+  (https, plus loopback http), error classification, and key scrubbing, moved
+  from the bridge and given an injectable-provider seam so a host can supply its
+  own model gateway instead.
+* `server/core/pptx.mjs` — bundles the TypeScript converter with esbuild so Node
+  can load it (its import graph uses extensionless relative imports, which the
+  bundler resolves and Node's ESM loader does not).
+* `server/core/store.mjs` — the deck repository interface plus the file-backed
+  and in-memory implementations. A host swaps in its own database by
+  implementing five methods.
+* `slides/src/api.ts` — the front end's side of the API (same-origin, no key, no
+  bridge URL to discover).
+* `slides/src/serverdoc.ts` — which server deck this document is, and the
+  debounced write-back. Kept OUT of the document: a deck id inside a
+  `.wizdeck.html` would be a lie as soon as the file is copied elsewhere.
+* `slides/src/genwizard.ts` — the two-stage generation UI shared by the start
+  screen and the editor dialog.
+* `scripts/lib/server.mjs` · `scripts/lib/fake-ai.mjs` · `scripts/lib/cdp.mjs` —
+  the rigs' lifecycle: start a real server on an ephemeral port with a temp data
+  directory, start a fake model upstream, drive headless Chrome over CDP. Each
+  rig owns its dependencies; none assumes something is already running.
+* `scripts/test-server-api.mjs` · `scripts/test-server-pptx.mjs` ·
+  `scripts/test-shell-boot.mjs` · `scripts/test-formula-import.mjs` ·
+  `scripts/test-hifidelity-export.mjs` · `scripts/test-generate.mjs` ·
+  `scripts/test-generate-ui.mjs` — the acceptance rigs for this project's own
+  claims.
 * `scripts/lib/fixture-pptx.mjs` — a minimal .pptx with a real Office Math
   equation, built from scratch, so the formula claim is proved against a file
   this project made rather than against somebody else's.
+
+### Removed in 1.1
+
+`bridge/` (serve.mjs + lib) and `slides/src/pptxbridge.ts` are gone. Their
+capabilities did not disappear — every endpoint moved to `server/api/`, the
+generation logic to `server/core/`, and the front end's client to
+`slides/src/api.ts`. Anything still pointing at `/compile-svg`, `/pptx-import`
+or `/generate` on port 4177 is now served by the back end under `/api/v1/`.

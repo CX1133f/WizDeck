@@ -24,6 +24,7 @@ import type { WizDeckDoc } from './model'
 import { pruneUnusedAssets } from './assets'
 import { adoptBuiltinFonts } from './fonts'
 import { stampSchema } from './schema'
+import { isServerBacked, saveToServer } from './serverdoc'
 
 function prepareForSave(doc: WizDeckDoc): WizDeckDoc {
   // …and the written JSON opens with its `$schema` pointer (schema.ts).
@@ -41,7 +42,25 @@ export function serializeFile(doc: WizDeckDoc): string {
   return kernelSerializeFile(prepareForSave(doc))
 }
 
-/** Save through the kernel after applying the same document-only transforms. */
-export function saveFile(doc: WizDeckDoc, forcePicker = false) {
+/**
+ * Save. Two destinations, one command:
+ *
+ *   · a deck that came from the server (opened from the deck list, or just
+ *     generated) is written BACK TO THE SERVER — ⌘S on a server-backed deck
+ *     must not silently drop a file in Downloads while the server copy stays
+ *     stale;
+ *   · everything else keeps the kernel's behaviour: rewrite the open
+ *     .wizdeck.html, or download a copy when the browser cannot write in place.
+ *
+ * "Save a copy…" (forcePicker) always means a file — that is what the item
+ * says, and it is how you hand a deck to someone.
+ *
+ * If the server write fails, we fall through to the file path rather than
+ * failing the save: the one thing ⌘S must never do is lose work.
+ */
+export async function saveFile(doc: WizDeckDoc, forcePicker = false) {
+  if (!forcePicker && isServerBacked(doc) && (await saveToServer(doc, doc.title || ''))) {
+    return 'saved' as const
+  }
   return kernelSaveFile(prepareForSave(doc), forcePicker)
 }

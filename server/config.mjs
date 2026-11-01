@@ -1,0 +1,111 @@
+/* ============================================================================
+   server/config.mjs — 配置：环境变量进，一个冻结对象出
+   ----------------------------------------------------------------------------
+   为什么所有配置都走环境变量而不是配置文件：这个服务要嵌进 TeacherWiz 的部署
+   体系。那边的配置方式是容器环境变量 / 密钥管理，不是仓库里的一个 YAML。
+   环境变量也是唯一不需要「先读文档才知道格式」的配置面。
+
+   命名沿用 WIZDECK_ 前缀（和桥时代一样），所以已有的部署脚本只用改启动命令。
+
+     WIZDECK_HOST / WIZDECK_PORT          监听地址与端口（默认 127.0.0.1:4177）
+     WIZDECK_DATA_DIR                     课件仓库目录（默认 <repo>/data）
+     WIZDECK_STATIC_DIR                   SPA 产物目录（默认 <repo>/slides/dist-web）
+     WIZDECK_SHELL                       单文件外壳路径（默认 dist-single/…）
+     WIZDECK_AI_BASE_URL/_API_KEY/_MODEL  模型上游（OpenAI 兼容）
+     WIZDECK_AI_TIMEOUT_MS                单次模型调用的超时
+     WIZDECK_PYTHON                       高保真路线要用的解释器
+     WIZDECK_API_TOKEN                    设了它就要求 Bearer 令牌（API 网关/多租户）
+     WIZDECK_CORS_ORIGINS                 逗号分隔的允许来源（默认同源，不开发 CORS）
+     WIZDECK_MAX_JSON_MB / _PPTX_MB       请求体上限
+     WIZDECK_MATERIAL_CHARS               一次能喂进去的材料字数上限
+
+   一个刻意的默认：**只监听 127.0.0.1**。这个服务没有任何内建鉴权时，把它暴露
+   到公网就是把「谁都能用你的模型额度」送出去。要对外，先设 token（或放在
+   TeacherWiz 的网关后面），再改 host。
+   ========================================================================== */
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+
+export const REPO_ROOT = path.resolve(HERE, '..')
+
+const num = (v, d) => {
+  const n = Number(v)
+  return Number.isFinite(n) && n > 0 ? n : d
+}
+
+/* 端口允许 0（交给系统分配，测试用）；其他值必须落在合法区间。 */
+const port = (v) => {
+  if (v === undefined || v === null || String(v).trim() === '') return 4177
+  const n = Number(v)
+  return Number.isInteger(n) && n >= 0 && n <= 65_535 ? n : 4177
+}
+
+const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean)
+
+/** 版本号的唯一来源：仓库根 package.json。读不到就给 '0.0.0-unknown'。 */
+function readVersion(root) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+    return String(pkg.version || '0.0.0-unknown')
+  } catch {
+    return '0.0.0-unknown'
+  }
+}
+
+/**
+ * @param {Record<string, string|undefined>} [env]
+ * @param {{ root?: string, overrides?: object }} [opts]
+ */
+export function loadConfig(env = process.env, opts = {}) {
+  const root = path.resolve(opts.root || REPO_ROOT)
+  const overrides = opts.overrides || {}
+
+  const dataDir = path.resolve(overrides.dataDir || env.WIZDECK_DATA_DIR || path.join(root, 'data'))
+  const tmpDir = path.join(dataDir, '.tmp')
+
+  const config = {
+    root,
+    host: env.WIZDECK_HOST || '127.0.0.1',
+    port: port(env.WIZDECK_PORT),
+    dataDir,
+    tmpDir,
+    workDir: path.join(tmpDir, 'work'),
+    decksDir: path.join(dataDir, 'decks'),
+    staticDir: path.resolve(overrides.staticDir || env.WIZDECK_STATIC_DIR || path.join(root, 'slides', 'dist-web')),
+    shellFile: path.resolve(overrides.shellFile || env.WIZDECK_SHELL || path.join(root, 'slides', 'dist-single', 'WizDeck.wizdeck.html')),
+    /* 服务报出来的版本就是仓库 package.json 的那个数（/health 与发布脚本对得上）。
+       读一次文件，失败就退回一个明确的占位值 —— 不编一个看着像真版本号的数字。 */
+    version: overrides.version || readVersion(root),
+    service: 'wizdeck-server',
+    ai: {
+      timeoutMs: num(env.WIZDECK_AI_TIMEOUT_MS, 300_000),
+      provider: overrides.aiProvider || null,
+    },
+    limits: {
+      jsonBytes: Math.floor(num(env.WIZDECK_MAX_JSON_MB, 96) * 1024 * 1024),
+      pptxBytes: Math.floor(num(env.WIZDECK_MAX_PPTX_MB, 256) * 1024 * 1024),
+      materialChars: num(env.WIZDECK_MATERIAL_CHARS, 40_000),
+      deckPages: 30,
+      deckBytes: Math.floor(num(env.WIZDECK_MAX_DECK_MB, 64) * 1024 * 1024),
+    },
+    auth: {
+      token: String(env.WIZDECK_API_TOKEN || '').trim(),
+    },
+    cors: {
+      origins: list(env.WIZDECK_CORS_ORIGINS),
+    },
+    native: {
+      python: String(env.WIZDECK_PYTHON || '').trim(),
+      timeoutMs: num(env.WIZDECK_PY_TIMEOUT_MS, 240_000),
+    },
+    /* 测试与宿主可以换掉仓库实现；默认按 dataDir 落文件。 */
+    storeFactory: overrides.storeFactory || null,
+    log: overrides.log || ((line) => console.log(line)),
+    now: overrides.now || (() => Date.now()),
+  }
+
+  return Object.freeze({ ...config, limits: Object.freeze(config.limits), ai: Object.freeze(config.ai) })
+}

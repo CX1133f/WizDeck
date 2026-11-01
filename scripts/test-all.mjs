@@ -2,49 +2,55 @@
 /* ============================================================================
    scripts/test-all.mjs — 跑全部验收
    ----------------------------------------------------------------------------
-   只跑当前引擎的七组（新外壳 + 本地桥的 PPTX 闭环 + 生成入口 + 真点一次
-   「生成演示文稿」）。legacy/ 下那套上一代 DOM 编辑器已经退役：文件留着
-   （WizDeck-PPT.html 和 legacy/build 仍是宿主 postMessage 协议的实现），但它
-   自己的 8 套回归不再进这条链——要跑得手动 node legacy/tools/*.mjs。
+   前后端架构之后的验收链。每一组都**自己起服务、自己造素材**，不留「先在后
+   台跑着点什么」的隐式依赖；跑完一组再跑下一组，任何一组失败都算失败，中间
+   不退出（后面的组可能受同一个原因影响，全跑完才看得出是不是全局性问题）。
 
-   全部跑完再汇总：任何一组失败都算失败，中途不退出——后面的组可能同样
-   受同一个原因影响，全跑完才能看出是不是全局性问题。
+   顺序是有讲究的：
+     · 「构建产物」第一：后面三组要打开 dist-web / dist-single，先造出来。
+     · 「接口边角」第二：它最便宜，接口契约一坏，后面几组的失败信息会全是噪声。
+     · 浏览器那几组放后面：慢，且失败时前面的结论已经能定位大半。
+
+   高保真那组在没有 Python 的机器上会**跳过**（它自己打印原因并退 0）：那是一条
+   可选能力，因为本机没装依赖而红的回归只会教人忽略红色。
 
    用法：node scripts/test-all.mjs
    ========================================================================== */
-import fs from 'node:fs';
-import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import fs from 'node:fs'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 const GROUPS = [
-  { name: '外壳冒烟', cmd: ['scripts/test-shell-boot.mjs'] },
-  { name: '品牌', cmd: ['scripts/test-brand.mjs'] },
-  { name: '桥的 PPTX 往返', cmd: ['scripts/test-bridge-pptx.mjs'] },
-  { name: '公式导入', cmd: ['scripts/test-formula-import.mjs'] },
-  { name: '高保真导出', cmd: ['scripts/test-hifidelity-export.mjs'] },
-  { name: '生成入口', cmd: ['scripts/test-generate.mjs'] },
+  { name: '构建产物（前端 + 单文件外壳）', cmd: ['scripts/build-all.mjs'] },
+  { name: '接口约定与边角', cmd: ['scripts/test-server-api.mjs'] },
+  { name: '品牌与色板', cmd: ['scripts/test-brand.mjs'] },
+  { name: '前端与外壳冒烟', cmd: ['scripts/test-shell-boot.mjs'] },
+  { name: 'PPTX 往返（原生表格/图表）', cmd: ['scripts/test-server-pptx.mjs'] },
+  { name: '公式导入（OMML 没被降级成图片）', cmd: ['scripts/test-formula-import.mjs'] },
+  { name: '高保真导出（可选：需要 Python）', cmd: ['scripts/test-hifidelity-export.mjs'] },
+  { name: '生成入口（两阶段 API）', cmd: ['scripts/test-generate.mjs'] },
   { name: '生成按钮（真点一次）', cmd: ['scripts/test-generate-ui.mjs'] },
-];
+]
 
-const results = [];
+const results = []
 for (const g of GROUPS) {
-  const script = path.join(ROOT, g.cmd[0]);
+  const script = path.join(ROOT, g.cmd[0])
   if (!fs.existsSync(script)) {
-    results.push({ name: g.name, ok: false, note: '脚本不存在' });
-    continue;
+    results.push({ name: g.name, ok: false, note: '脚本不存在' })
+    continue
   }
-  process.stdout.write(`\n${'═'.repeat(64)}\n▶ ${g.name}\n${'═'.repeat(64)}\n`);
-  const r = spawnSync(process.execPath, g.cmd, { cwd: ROOT, stdio: 'inherit' });
-  results.push({ name: g.name, ok: r.status === 0, code: r.status });
+  process.stdout.write(`\n${'═'.repeat(64)}\n▶ ${g.name}\n${'═'.repeat(64)}\n`)
+  const r = spawnSync(process.execPath, g.cmd, { cwd: ROOT, stdio: 'inherit' })
+  results.push({ name: g.name, ok: r.status === 0, code: r.status })
 }
 
-console.log(`\n${'═'.repeat(64)}\n汇总\n${'═'.repeat(64)}`);
+console.log(`\n${'═'.repeat(64)}\n汇总\n${'═'.repeat(64)}`)
 for (const r of results) {
-  console.log(`  ${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : `  (退出码 ${r.code ?? '?'})`}`);
+  console.log(`  ${r.ok ? '✓' : '✗'} ${r.name}${r.ok ? '' : `  (退出码 ${r.code ?? '?'})`}`)
 }
-const failed = results.filter((r) => !r.ok);
-console.log(`\n${failed.length ? '✗' : '✓'} ${results.length - failed.length}/${results.length} 组通过`);
-process.exit(failed.length === 0 ? 0 : 1);
+const failed = results.filter((r) => !r.ok)
+console.log(`\n${failed.length ? '✗' : '✓'} ${results.length - failed.length}/${results.length} 组通过`)
+process.exit(failed.length === 0 ? 0 : 1)

@@ -45,10 +45,25 @@ export default defineConfig({
   // Dev-only: allow serving ../kernel (shared TS-source kernel) — without a
   // workspace root, vite's fs allow-list stops at the app dir. Build output
   // is unaffected (rollup has no such restriction).
-  server: { fs: { allow: ['..'] } },
+  //
+  // The proxy is what makes `npm run dev` a real front-end workflow after the
+  // move to a back end: the page talks to /api/v1 same-origin, vite forwards it
+  // to the WizDeck server, so there is no CORS, no bridge port to configure,
+  // and the client code is identical in dev and production.
+  server: {
+    fs: { allow: ['..'] },
+    proxy: {
+      '/api': {
+        target: process.env.WIZDECK_API_TARGET || 'http://127.0.0.1:4177',
+        changeOrigin: false,
+      },
+    },
+  },
   build: {
-    // Keep asset inlining aggressive; a WizDeck file must have zero external requests.
-    assetsInlineLimit: 100_000_000,
+    // Single-file shell: inline everything, it must have zero external requests.
+    // SPA build: keep hashed asset files, so the back end can cache them
+    // immutably and an upgrade only changes file names.
+    assetsInlineLimit: process.env.SINGLEFILE ? 100_000_000 : 4096,
     chunkSizeWarningLimit: 4096,
   },
 })

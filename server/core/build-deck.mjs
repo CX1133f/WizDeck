@@ -1,21 +1,18 @@
 /* ============================================================================
-   WizDeck-PPT · 生成入口（桥侧代理 AI）
+   server/core/build-deck.mjs — 大纲 → compact 课件（框架无关，纯函数）
    ----------------------------------------------------------------------------
-   为什么 AI 调用放在桥里，而不是外壳里：
-     · 这个项目的立身之本是「构建产物默认不联系任何外部服务」，而且
-       scripts/test-offline.ts 会在构建期拦下 net.ts 之外的任何 fetch。上游
-       请求留在桥里，构建出来的单文件仍然一个外部端点都不带。
-     · 密钥因此只活在这个进程的环境变量里（或单次请求体里）：不落盘、不回显。
-       连 /health 也只报 host 和 model，绝不报 key。
-     · 外壳于是只跟 127.0.0.1 上的桥说话——和它的 PPTX 导入/导出完全同构。
+   这一层不认识 HTTP、不认识密钥、不认识数据库：给一份大纲，还一份 compact
+   文档（slides/src/compact.ts 的形状），由调用方决定落盘还是直接返回。所以
+   TeacherWiz 的服务端可以直接 import 这里的 sanitizeDeck，而不必挂载整个
+   WizDeck 的 HTTP 层。
 
-   产出的是 compact 文档（slides/src/compact.ts），两条落位路线：
+   产出是 compact 文档，两条落位路线：
      · 文字页：每页只说 "layout"，每个元素只说 "role" + markdown 正文，坐标/
        字号/颜色一律不写，由运行时按内置版式落位。所以 LAYOUTS 必须和
-       slides/src/model.ts 的 builtinLayouts（:1149）同步——那边改了这边不改，
-       生成器就会写出没有槽位的 role，compact 会把这种元素降级到 body 槽。
-       内置版式的每个槽位都会实例化（带着占位文案），所以**一页里每个槽位
-       都必须填**：缺的补一个不换行空格（FILLER），宁可空白不可漏占位文案。
+       slides/src/model.ts 的 builtinLayouts 同步——那边改了这边不改，生成器
+       就会写出没有槽位的 role，compact 会把这种元素降级到 body 槽。内置版式
+       的每个槽位都会实例化（带着占位文案），所以**一页里每个槽位都必须填**：
+       缺的补一个不换行空格（FILLER），宁可空白不可漏占位文案。
      · 数据页（stats / table / chart）：编辑器没有这些版式，模型编辑器里的
        表格和图表是独立元素（model.ts TableElement / ChartElement），compact
        允许「带 x y w h 的元素按给定画框放置」，所以这三种页由这里按
@@ -24,16 +21,17 @@
 
    带图片的版式（Image left / Image right）故意不在词表里：image 槽需要一张
    真图，生成器没有图可给，宁可不出这个选项，也不要出一页空框。
-   ========================================================================== */
 
-const ENV_BASE = 'WIZDECK_AI_BASE_URL';
-const ENV_KEY = 'WIZDECK_AI_API_KEY';
-const ENV_MODEL = 'WIZDECK_AI_MODEL';
-/* 一整份稿子的 JSON 由模型一次写完：带推理的模型（qwen3-max 这类）写九页
-   常常超过两分钟，120 秒会把一次正在成功的生成拦腰砍掉。外壳那一侧的
-   GENERATE_TIMEOUT_MS 必须比这里更长，否则先 abort 的是它。 */
-const DEFAULT_TIMEOUT_MS = 300_000;
+   模型输出是**外部输入**：kind、版式 id、role、元素类型都只认词表，其余整条
+   丢掉并记下原因（warnings 交给调用方转成响应字段）。外壳那侧还有一道
+   untrusted 闸门（restoregate.ts）；这一层的职责不是安全，是别把「模型编出来
+   的版式」带进编辑器变成一页怪东西。
+   ========================================================================== */
+import { AppError } from './errors.mjs'
+
+/** 一份稿子最多几页；超过的整段丢弃并记 warning。 */
 const MAX_SLIDES = 30;
+
 
 /** 文字页的版式白名单：id 必须与 model.ts builtinLayouts 一致。 */
 export const LAYOUTS = [
@@ -86,100 +84,6 @@ const LAYOUT_SET = new Set(LAYOUTS.map((l) => l.id));
 
 /** 内置版式的槽位会带占位文案实例化；缺的可选槽位补这个，页面看着是空的。 */
 const FILLER = ' ';
-
-/** 一个错误：code 给机器看，detail 给人看（已经是成句的中文）。
- *  raw 是上游的原话（可能几百字 JSON，还可能夹着别人的信息）：只进桥的
- *  日志，绝不进 detail —— 界面要的是「怎么办」，不是报文。 */
-export class GenerateError extends Error {
-  constructor(code, detail, raw) {
-    super(detail);
-    this.code = code;
-    this.detail = detail;
-    this.raw = raw || '';
-  }
-}
-
-/**
- * 桥这一侧的 AI 配置（环境变量那份）。返回的对象**永不含密钥**——它会被
- * /health 直接序列化出去。密钥只在真正要调上游的那一刻就地读。
- */
-export function aiConfig(env = process.env) {
-  const out = { ok: false, host: '', endpoint: '', model: '', reason: '' };
-  const raw = String(env[ENV_BASE] || '').trim().replace(/\/+$/, '');
-  const model = String(env[ENV_MODEL] || '').trim();
-  const key = String(env[ENV_KEY] || '').trim();
-  if (!raw) {
-    out.reason = `未配置 ${ENV_BASE}（例：https://api.openai.com/v1）`;
-    return out;
-  }
-  const checked = checkEndpoint(raw);
-  if (!checked.ok) {
-    out.reason = `${ENV_BASE}：${checked.reason}`;
-    return out;
-  }
-  if (!model) {
-    out.reason = `未配置 ${ENV_MODEL}`;
-    return out;
-  }
-  if (!key) {
-    out.reason = `未配置 ${ENV_KEY}`;
-    return out;
-  }
-  out.ok = true;
-  out.host = checked.url.host;
-  out.endpoint = `${raw}/chat/completions`;
-  out.model = model;
-  return out;
-}
-
-const LOOPBACK = /^(localhost|127(\.\d+){1,3}|\[::1\]|0\.0\.0\.0)$/i;
-
-/**
- * 上游地址的门。为什么要有这一条：密钥改成从界面填之后，**任意**页面（包括
- * 别人发来的 .wizdeck.html）都能让本机桥去 fetch 一个它指定的地址，并把响应
- * 片段回显出来——那是一个现成的内网探测器。所以只认 https，http 仅放行本机
- * （Ollama / LM Studio 这类本地端点是真实需求）。
- */
-function checkEndpoint(raw) {
-  let url;
-  try {
-    url = new URL(raw);
-  } catch {
-    return { ok: false, reason: '不是合法 URL' };
-  }
-  if (url.protocol === 'https:') return { ok: true, url };
-  if (url.protocol === 'http:' && LOOPBACK.test(url.hostname)) return { ok: true, url };
-  if (url.protocol !== 'http:') {
-    return { ok: false, reason: '只支持 http(s) 地址' };
-  }
-  return { ok: false, reason: 'http:// 只允许本机地址（127.0.0.1 / localhost），其余必须 https' };
-}
-
-/**
- * 这一次调用用哪份配置：请求里带的优先，其次环境变量。
- * 返回对象里的 `key` 是**唯一**持有它的地方，绝不进 /health、绝不进日志。
- */
-export function resolveAi(override) {
-  const fromEnv = aiConfig();
-  const o = override && typeof override === 'object' ? override : {};
-  const given = [o.baseUrl, o.apiKey, o.model].some((v) => String(v || '').trim());
-  if (!given) {
-    return { ...fromEnv, key: fromEnv.ok ? String(process.env[ENV_KEY] || '').trim() : '', source: fromEnv.ok ? 'env' : '' };
-  }
-  const base = String(o.baseUrl || '').trim().replace(/\/+$/, '');
-  const model = String(o.model || '').trim();
-  const key = String(o.apiKey || '').trim();
-  const out = { ok: false, host: '', endpoint: '', model, reason: '', source: 'request', key };
-  if (!base) { out.reason = '界面里填了模型设置，但地址是空的'; return out; }
-  const checked = checkEndpoint(base);
-  if (!checked.ok) { out.reason = `地址：${checked.reason}`; return out; }
-  if (!model) { out.reason = '界面里没填模型名'; return out; }
-  if (!key) { out.reason = '界面里没填密钥'; return out; }
-  out.ok = true;
-  out.host = checked.url.host;
-  out.endpoint = `${base}/chat/completions`;
-  return out;
-}
 
 /** 系统提示词。十种页面与各自的字段、上限都写在这里，裁剪器与它同源。 */
 export function systemPrompt() {
@@ -253,26 +157,6 @@ export function userPrompt({ topic, pages, audience, tone, language, brief }) {
   if (language) lines.push(`语言：${language}`);
   if (brief) lines.push(`补充要求：${brief}`);
   return lines.join('\n');
-}
-
-/** 模型爱把 JSON 包在围栏或一段客套话里；这里把它捞出来。 */
-export function extractJson(text) {
-  if (typeof text !== 'string' || !text.trim()) {
-    throw new GenerateError('empty-response', '模型没有返回内容');
-  }
-  let s = text.trim();
-  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fence) s = fence[1].trim();
-  const start = s.indexOf('{');
-  const end = s.lastIndexOf('}');
-  if (start < 0 || end <= start) {
-    throw new GenerateError('not-json', '模型返回的不是 JSON');
-  }
-  try {
-    return JSON.parse(s.slice(start, end + 1));
-  } catch {
-    throw new GenerateError('bad-json', '模型返回的 JSON 解析不了');
-  }
 }
 
 const clip = (v, n) => {
@@ -628,7 +512,7 @@ export function sanitizeDeck(raw, { pages, theme, size, topic }) {
   }
   const warnings = [];
   const slidesIn = Array.isArray(obj && obj.slides) ? obj.slides : [];
-  if (!slidesIn.length) throw new GenerateError('no-slides', '模型没有返回任何页面');
+  if (!slidesIn.length) throw new AppError(422, 'no-slides', '模型没有返回任何页面');
 
   const preset = theme && THEMES[theme] ? THEMES[theme] : null;
   const sc = scaler(size);
@@ -666,7 +550,7 @@ export function sanitizeDeck(raw, { pages, theme, size, topic }) {
     slides.push(out);
   }
 
-  if (!slides.length) throw new GenerateError('all-dropped', '模型返回的页面全部不合格');
+  if (!slides.length) throw new AppError(422, 'all-dropped', '模型返回的页面全部不合格');
   if (slides.length < pages) warnings.push(`请求 ${pages} 页，实际得到 ${slides.length} 页`);
 
   const doc = {
@@ -718,127 +602,36 @@ function legacyLayoutSlide(slide, warnings) {
   return { layout: layoutId, elements };
 }
 
-/**
- * 上游常见错误 → 一句能照着做的话 + 一个机器可读的码。
- *
- * 认得的就四种：额度、鉴权、模型名、限流。认不出的不猜 —— 但也不把上游
- * 那几百字 JSON 甩给界面：界面那行只有 400px 宽，甩报文的结果是用户只看到
- * 一堵英文墙，看不出该做什么（这就是「点了没反应」的真实成因）。
- * 上游原话照样出门，只是走日志（raw）。
- */
-function classifyUpstream(status, text) {
-  const s = String(text || '');
-  if (/free quota exhausted|quota exceeded|insufficient_quota|insufficient balance|arrears|billing not enabled|exceeded your current quota|额度|欠费/i.test(s)) {
-    return {
-      code: 'ai-quota',
-      say: '模型服务的额度用尽了 —— 在模型服务平台充值（或换成付费账号）后重试，也可以换一个还有免费额度的模型',
-    };
-  }
-  if (status === 401 || status === 403 || /invalid_api_key|invalid api-key|incorrect api key|access denied|forbidden|unauthorized/i.test(s)) {
-    return {
-      code: 'ai-auth',
-      say: '密钥被上游拒绝 —— 确认密钥与地址同地域/同业务空间，且首尾没有多拷空格',
-    };
-  }
-  if (status === 404 || /model_not_found|model does not exist|does not exist/i.test(s)) {
-    return {
-      code: 'ai-model',
-      say: '上游没有这个模型名 —— 填控制台里的模型代码，例如 qwen3-max',
-    };
-  }
-  if (status === 429) {
-    return { code: 'ai-rate', say: '上游限流了 —— 稍后重试，或到控制台看并发/配额' };
-  }
-  return { code: 'ai-status', say: '' };
-}
+/* ── 第 2 阶段：大纲 → 内容 ──────────────────────────────────────────────
+   第 1 阶段（server/core/summarize.mjs）已经把材料总结成「每页讲什么」。
+   这一阶段的提示词不再要求它规划，只要求它**照大纲写满**，并且仍然守词表。 */
 
-/** 上游错误文本里可能夹着我们的密钥；出门前一律抹掉。 */
-function scrub(text, key) {
-  if (!key) return text;
-  return text.split(key).join('***');
-}
-
-/**
- * 走一次 OpenAI 兼容的 chat/completions。
- * 只发 model + messages：temperature 会被部分新模型拒收，max_tokens 同理，
- * 少发一个字段就少一种 400 的姿势。
- */
-export async function generateDeck(input, opts = {}) {
-  const cfg = resolveAi(input && input.ai);
-  if (!cfg.ok) throw new GenerateError('ai-missing', cfg.reason);
-  const key = cfg.key;
-  const topic = String(input && input.topic || '').trim().slice(0, 500);
-  if (!topic) throw new GenerateError('no-topic', '需要一个主题');
-  const pages = Math.max(3, Math.min(MAX_SLIDES, Number(input && input.pages) || 8));
-  const brief = String(input && input.brief || '').trim().slice(0, 1000);
-  const audience = String(input && input.audience || '').trim().slice(0, 120);
-  const tone = String(input && input.tone || '').trim().slice(0, 60);
-  const language = String(input && input.language || '').trim().slice(0, 40);
-  const theme = String(input && input.theme || '').trim().toLowerCase();
-
-  const ctl = AbortSignal.timeout(opts.timeoutMs || DEFAULT_TIMEOUT_MS);
-  let res;
-  try {
-    res = await fetch(cfg.endpoint, {
-      method: 'POST',
-      signal: ctl,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify({
-        model: cfg.model,
-        messages: [
-          { role: 'system', content: systemPrompt() },
-          { role: 'user', content: userPrompt({ topic, pages, audience, tone, language, brief }) },
-        ],
-      }),
-    });
-  } catch (e) {
-    const why = e && e.name === 'TimeoutError' ? `超过 ${Math.round((opts.timeoutMs || DEFAULT_TIMEOUT_MS) / 1000)} 秒没有响应` : (e && e.message) || String(e);
-    throw new GenerateError('ai-unreachable', `调用 ${cfg.host} 失败：${scrub(String(why), key).slice(0, 200)}`);
-  }
-
-  const text = await res.text().catch(() => '');
-  if (!res.ok) {
-    const kind = classifyUpstream(res.status, text);
-    const raw = scrub(text, key);
-    /* 认得的原因：一句话。认不出的：给一句压缩过的原文（140 字以内），
-       至少不是一堵 JSON 墙。上游原话完整版走 raw（进桥的日志）。 */
-    const tail = kind.say || (raw.replace(/\s+/g, ' ').trim().slice(0, 140) || '上游没有说原因');
-    throw new GenerateError(kind.code, `${cfg.host} 返回 ${res.status}：${tail}`, raw.slice(0, 600));
-  }
-  let payload;
-  try {
-    payload = JSON.parse(text);
-  } catch {
-    throw new GenerateError('ai-shape', `${cfg.host} 的响应不是 JSON`);
-  }
-  const choice = payload && payload.choices && payload.choices[0];
-  const content = choice && choice.message && choice.message.content;
-  // 有些兼容端点把正文放在 content 数组里（多段），拼起来
-  const flat = Array.isArray(content)
-    ? content.map((p) => (typeof p === 'string' ? p : (p && p.text) || '')).join('')
-    : content;
-  if (typeof flat !== 'string' || !flat.trim()) {
-    throw new GenerateError('empty-response', `${cfg.host} 没有返回正文`);
-  }
-  /* finish_reason=length：模型被自己的长度上限截断，JSON 必然残缺。不点破的话
-     用户只看到「JSON 解析不了」，以为地址坏了——减页数或换长输出模型才是解。 */
-  const truncated = choice && choice.finish_reason === 'length';
-  let parsed;
-  try {
-    parsed = extractJson(flat);
-  } catch (e) {
-    if (truncated && e instanceof GenerateError) {
-      throw new GenerateError(e.code,
-        `${cfg.host} 的回复被它自己的长度上限截断（finish_reason=length），JSON 残缺：把页数调小重试，或换输出更长的模型`);
-    }
-    throw e;
-  }
-  const out = sanitizeDeck(parsed, {
-    pages, theme, topic,
-    size: input && input.size && typeof input.size === 'object' ? input.size : undefined,
+/** 大纲 → 用户提示词（第 2 阶段）。密钥永远不会出现在这里。 */
+export function deckUserPrompt({ topic, title, summary, outline }) {
+  const rows = (Array.isArray(outline) ? outline : []).map((s, i) => {
+    const kind = KINDS.includes(s && s.kind) ? s.kind : 'bullets';
+    const points = Array.isArray(s && s.points) ? s.points.filter(Boolean) : [];
+    const lines = [`${i + 1}. [${kind}] ${String((s && s.title) || '').trim()}`];
+    for (const p of points) lines.push(`   - ${String(p).trim()}`);
+    if (s && s.note) lines.push(`   演讲备注：${String(s.note).trim()}`);
+    return lines.join('\n');
   });
-  return { ...out, model: cfg.model, host: cfg.host };
+  const head = [
+    '下面这份大纲已经定稿，逐页把它写成内容。',
+    '页型以方括号里的为准；如果你判断某一页用另一种页型明显更好，最多改两页，',
+    '并在该页 notes 里写一句为什么。不要增加页、不要删页、不要改主题。',
+    '',
+    `整套标题：${title || topic || ''}`,
+    topic ? `主题：${topic}` : '',
+    summary ? `内容摘要（写内容时的依据，不要原样抄进页面）：\n${summary}` : '',
+    '',
+    '## 大纲',
+    rows.join('\n\n'),
+  ].filter((x) => x !== '');
+  return head.join('\n');
+}
+
+/** 一页大纲的形状校验（第 1 阶段的输出也是外部输入）。 */
+export function isKnownKind(kind) {
+  return KINDS.includes(String(kind || '').toLowerCase());
 }
