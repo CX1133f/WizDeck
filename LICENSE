@@ -1,0 +1,32 @@
+MIT License
+
+Copyright (c) 2026 WizDeck authors
+
+This project is a derivative work and distributes, as part of itself, the
+following upstream projects under their own MIT licenses. Their copyright
+notices are preserved verbatim in every source file they contributed to:
+
+  * Bento — Copyright (c) 2026 The Bento authors
+    (slides/, kernel/, convert/, scripts/ — the application this project is
+    built on; see NOTICE-WIZDECK.md for what changed)
+
+  * PPT Master — Copyright (c) 2025-2026 Hugo He
+    (vendor/ppt-master-main/ — the Python SVG→PPTX compiler)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- viewport-fit=cover: without it iOS insets the page from the notch and
+         home-indicator areas and paints the gap with the body background, so the
+         editor visibly stops short of the screen edges. The app fills the screen
+         and positions its own chrome; it never needs the browser to pad it. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- The editor UI is light-only. Declaring it opts out of Chrome-on-
+         Android's auto-darkening (which force-inverts pages and breaks form
+         controls) and keeps native <select>/<input> rendering light on
+         dark-mode phones. -->
+    <meta name="color-scheme" content="only light" />
+    <meta name="generator" content="wizdeck-slides" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232F80ED'/%3E%3Cpath d='M25.6 3c.4 2.06.96 2.62 3.02 3.02-2.06.4-2.62.96-3.02 3.02-.4-2.06-.96-2.62-3.02-3.02 2.06-.4 2.62-.96 3.02-3.02z' fill='%23F2994A'/%3E%3Crect x='7.6' y='5.4' width='16.8' height='13.6' rx='5.8' fill='%23FFFFFF'/%3E%3Crect x='10.4' y='8.4' width='11.2' height='7.4' rx='3.3' fill='%232F80ED'/%3E%3Ccircle cx='13.5' cy='11.7' r='1.15' fill='%231E293B'/%3E%3Ccircle cx='18.5' cy='11.7' r='1.15' fill='%231E293B'/%3E%3Cpath d='M16 20c-3-1.8-6.6-2.3-10-1.5v7.4c3.4-.8 7-.3 10 1.5z' fill='%23FFFFFF'/%3E%3Cpath d='M16 20c3-1.8 6.6-2.3 10-1.5v7.4c-3.4-.8-7-.3-10 1.5z' fill='%23F2994A'/%3E%3C/svg%3E" />
+    <title>WizDeck</title>
+    <!--
+      NOTICE — wizdeck/slides
+      MIT License — © 2026 The WizDeck authors
+      Full license text: the LICENSE file in the source tree, or https://WizDeck
+      Source & third-party notices: https://WizDeck
+
+      This file also embeds the following open-source libraries, whose licenses
+      require that these notices accompany copies (every saved WizDeck document
+      carries this block):
+
+      reveal.js — Copyright (C) Hakim El Hattab and contributors — MIT License
+      moveable, selecto and their @daybrush/@scena/@egjs/@cfcs modules —
+        Copyright (c) Daybrush (Younkue Choi) — MIT License
+      Fraunces typeface — Copyright 2020 The Fraunces Project Authors
+        (github.com/undercasetype/Fraunces) — SIL Open Font License 1.1
+      Instrument Sans typeface — Copyright 2022 The Instrument Sans Project
+        Authors (github.com/Instrument/instrument-sans) — SIL Open Font
+        License 1.1 (openfontlicense.org). Both fonts are embedded as
+        document assets in decks that use them and remain under the OFL.
+
+      MIT License: Permission is hereby granted, free of charge, to any person
+      obtaining a copy of this software and associated documentation files (the
+      "Software"), to deal in the Software without restriction, including
+      without limitation the rights to use, copy, modify, merge, publish,
+      distribute, sublicense, and/or sell copies of the Software, and to permit
+      persons to whom the Software is furnished to do so, subject to the
+      following conditions: The above copyright notice and this permission
+      notice shall be included in all copies or substantial portions of the
+      Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+      EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+      MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+      IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+      CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+      TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
+      SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+    -->
+    <!--
+      WizDeck document data lives in the script block below. The runtime replaces its
+      contents on every save, so this one file is both the app and the document.
+      An empty block means "boot with the starter deck".
+    -->
+    <script type="application/wizdeck+json" id="wizdeck-doc"></script>
+  </head>
+  <body>
+    <!-- splash: pure CSS + inline SVG, paints before the bundle parses;
+         main.ts dismisses it. The mark is inlined (not imported) because this
+         markup must render before any module has run — it is the same mark
+         slides/src/brand.ts exports, and scripts/test-brand.mjs asserts the
+         favicon matches it. -->
+    <div id="wizdeck-splash" aria-hidden="true">
+      <div class="bs-mark">
+        <svg viewBox="0 0 32 32" width="104" height="104" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="#2F80ED"/>
+          <path d="M25.6 3c.4 2.06.96 2.62 3.02 3.02-2.06.4-2.62.96-3.02 3.02-.4-2.06-.96-2.62-3.02-3.02 2.06-.4 2.62-.96 3.02-3.02z" fill="#F2994A"/>
+          <rect x="7.6" y="5.4" width="16.8" height="13.6" rx="5.8" fill="#FFFFFF"/>
+          <rect x="10.4" y="8.4" width="11.2" height="7.4" rx="3.3" fill="#2F80ED"/>
+          <circle cx="13.5" cy="11.7" r="1.15" fill="#1E293B"/>
+          <circle cx="18.5" cy="11.7" r="1.15" fill="#1E293B"/>
+          <path d="M16 20c-3-1.8-6.6-2.3-10-1.5v7.4c3.4-.8 7-.3 10 1.5z" fill="#FFFFFF"/>
+          <path d="M16 20c3-1.8 6.6-2.3 10-1.5v7.4c-3.4-.8-7-.3-10 1.5z" fill="#F2994A"/>
+        </svg>
+      </div>
+      <div class="bs-word"><b>WizDeck</b> Slides</div>
+      <div class="bs-bar"><i></i></div>
+    </div>
+    <style>
+#wizdeck-splash{position:fixed;inset:0;z-index:9999;display:grid;place-content:center;justify-items:center;gap:26px;background:radial-gradient(130% 90% at 50% 38%,#16294a 0%,#101c2c 58%,#0a1220 100%);pointer-events:none;transition:opacity .5s ease;animation:bsAuto .6s ease 9s both}
+#wizdeck-splash.done{opacity:0}
+.bs-mark{position:relative;width:104px;height:104px;border-radius:26px;box-shadow:0 0 56px rgba(47,128,237,.34),0 10px 34px rgba(0,0,0,.55);overflow:hidden;animation:bsIn .7s cubic-bezier(.22,1.4,.36,1) both,bsFloat 3.4s ease-in-out .9s infinite}
+.bs-mark svg{display:block;width:100%;height:100%}
+.bs-mark:after{content:"";position:absolute;inset:0;background:linear-gradient(115deg,transparent 38%,rgba(255,255,255,.35) 50%,transparent 62%);transform:translateX(-130%);animation:bsSheen 1s ease 1.05s both}
+.bs-word{font:600 15px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e8edf4;letter-spacing:.42em;text-transform:uppercase;text-indent:.42em;animation:bsUp .6s ease .55s both}
+.bs-word b{color:#F2994A;font-weight:800}
+.bs-bar{width:124px;height:2px;border-radius:1px;background:rgba(255,255,255,.13);overflow:hidden;animation:bsUp .5s ease .85s both}
+.bs-bar i{display:block;height:100%;border-radius:1px;background:linear-gradient(90deg,#2F80ED,#F2994A);animation:bsScan 1.1s cubic-bezier(.45,0,.55,1) 1s infinite alternate}
+@keyframes bsIn{from{transform:scale(.55) rotate(-8deg);opacity:0}}
+@keyframes bsSheen{to{transform:translateX(130%)}}
+@keyframes bsFloat{50%{transform:translateY(-5px)}}
+@keyframes bsUp{from{opacity:0;transform:translateY(10px)}}
+@keyframes bsScan{from{transform:translateX(-30%)}to{transform:translateX(210%)}}
+@keyframes bsAuto{to{opacity:0;visibility:hidden}}
+@media (prefers-reduced-motion:reduce){#wizdeck-splash,#wizdeck-splash *,.bs-mark:after{animation-duration:.01ms;animation-delay:0ms;animation-iteration-count:1}}
+    </style>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

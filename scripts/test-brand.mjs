@@ -1,0 +1,215 @@
+#!/usr/bin/env node
+/* ============================================================================
+   scripts/test-brand.mjs — WizDeck 的品牌回归
+   ----------------------------------------------------------------------------
+   品牌化最容易坏在「悄悄漂移」上：favicon 是一份手抄的副本、色板散落在
+   十几个文件里、换完品牌色之后某个按钮的白字掉到 4.5:1 以下——都不会报错，
+   只会在某天被发现。这个测试把三件事钉死：
+
+     1. 单一事实源：slides/src/brand.ts 是标记与色板的唯一出处，
+        index.html 的 favicon 必须与它逐字相同（它没法 import，只能抄一份）。
+     2. 色板：chrome 的 token 必须是 TeacherWiz 那套（品牌蓝 #2F80ED、
+        暖橙 #F2994A），旧的 Bento 品牌（琥珀 #f7a600 / 珊瑚 #FF9E8A）
+        不得再出现在外壳代码里。
+     3. 对比度：把 token 的实际取值拿出来算 WCAG 对比度 —— 品牌蓝实底上的
+        白字、词标蓝字、纸面上的深蓝标签、夜里��浅蓝标签，逐条给数字。
+
+   用法：node scripts/test-brand.mjs
+   ========================================================================== */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SLIDES = path.join(ROOT, 'slides');
+const SRC = path.join(SLIDES, 'src');
+
+let pass = 0;
+const failures = [];
+const check = (name, cond, detail) => {
+  if (cond) { pass++; console.log('  ✓ ' + name); }
+  else { failures.push(name + (detail ? ' — ' + detail : '')); console.log('  ✗ ' + name + (detail ? '   ' + detail : '')); }
+};
+
+/* ── WCAG 对比度 ──────────────────────────────────────────────────────── */
+const srgb = (c) => {
+  const s = c / 255;
+  return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+};
+const luminance = (hex) => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return 0.2126 * srgb((n >> 16) & 255) + 0.7152 * srgb((n >> 8) & 255) + 0.0722 * srgb(n & 255);
+};
+const ratio = (a, b) => {
+  const la = luminance(a), lb = luminance(b);
+  if (la === null || lb === null) return null;
+  const hi = Math.max(la, lb), lo = Math.min(la, lb);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+/* ── 1. 单一事实源 ────────────────────────────────────────────────────── */
+console.log('\n— 单一事实源 —');
+const brandSrc = fs.readFileSync(path.join(SRC, 'brand.ts'), 'utf8');
+const brandModule = await import('file:///' + path.join(SRC, 'brand.ts').replace(/\\/g, '/'));
+
+check('brand.ts 存在且导出标记', typeof brandModule.BRAND_MARK === 'string' && brandModule.BRAND_MARK.length > 100);
+check('brand.ts 导出图标', typeof brandModule.BRAND_ICON === 'string' && brandModule.BRAND_ICON.length > 100);
+check('brand.ts 导出 favicon URI', typeof brandModule.BRAND_ICON_URI === 'string' && brandModule.BRAND_ICON_URI.startsWith('data:image/svg+xml,'));
+
+const indexHtml = fs.readFileSync(path.join(SLIDES, 'index.html'), 'utf8');
+const faviconMatch = /<link rel="icon" href="([^"]+)"/.exec(indexHtml);
+check('index.html 有 favicon', !!faviconMatch);
+check(
+  'favicon 与 brand.ts 逐字一致（防漂移）',
+  !!faviconMatch && faviconMatch[1] === brandModule.BRAND_ICON_URI,
+  faviconMatch ? ('长度 ' + faviconMatch[1].length + ' vs ' + brandModule.BRAND_ICON_URI.length) : 'no favicon',
+);
+
+/* ── 2. 色板 ─────────────────────────────────────────────────────────── */
+console.log('\n— TeacherWiz 色板 —');
+const BRAND = brandModule.BRAND;
+check('品牌主色 = TeacherWiz 品牌蓝 #2F80ED', BRAND.accent === '#2F80ED', BRAND.accent);
+check('暖色 = TeacherWiz 暖橙 #F2994A', BRAND.warm === '#F2994A', BRAND.warm);
+check('页面底色 = TeacherWiz bg-page #F1F5FB', BRAND.chrome === '#F1F5FB', BRAND.chrome);
+
+const css = fs.readFileSync(path.join(SRC, 'styles.css'), 'utf8');
+const lightBlock = /:root,\s*:root\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/.exec(css);
+check('styles.css 有浅色主题 token 块', !!lightBlock);
+if (lightBlock) {
+  const b = lightBlock[1];
+  check('chrome token = #F1F5FB', b.includes('--chrome: #F1F5FB;'));
+  check('accent token = #2F80ED', b.includes('--accent: #2F80ED;'));
+  check('accent 实底 token = #2470cf', b.includes('--accent-solid: #2470cf;'));
+  check('warm token = #F2994A', b.includes('--warm: #F2994A;'));
+  check('深色主题有独立的 accent-ink', /:root\[data-theme="dark"\][\s\S]*?--accent-ink:\s*#8AB4F0;/.test(css));
+  check('深色主题有独立的 accent-solid', /:root\[data-theme="dark"\][\s\S]*?--accent-solid:\s*#2470cf;/.test(css));
+}
+
+/* 旧品牌字面量不得再出现在外壳代码里（starterdeck 是内容，另算）。 */
+console.log('\n— 旧品牌残留 —');
+/* 整个旧 coral 色族都要盯着：换色时只改了 #FF9E8A 一个，#C25A43（深珊瑚）
+   和 #FFBCA8 / #ED8266 / #FFB29B 都漏在别处过 —— 尤其是一个写死在 CSS 里的
+   「去更新」链接色。 */
+const DEAD = ['#f7a600', '#F7A600', '#FF9E8A', '#ff9e8a', '#5b8def', '#5B8DEF',
+  '#c25a43', '#C25A43', '#ffbca8', '#FFBCA8', '#ed8266', '#ED8266', '#ffb29b', '#FFB29B'];
+const scanFiles = [];
+const walk = (dir) => {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walk(p);
+    else if (/\.(ts|css|html)$/.test(e.name) && e.name !== 'starterdeck.ts') scanFiles.push(p);
+  }
+};
+walk(SRC);
+scanFiles.push(path.join(SLIDES, 'index.html'));
+const hits = [];
+for (const f of scanFiles) {
+  const t = fs.readFileSync(f, 'utf8');
+  for (const d of DEAD) {
+    if (t.includes(d)) hits.push(path.relative(ROOT, f) + ' → ' + d);
+  }
+}
+check('外壳代码里没有旧的 Bento 品牌色', hits.length === 0, hits.slice(0, 6).join(' | '));
+
+const starter = fs.readFileSync(path.join(SRC, 'starterdeck.ts'), 'utf8');
+check('starter deck 用品牌蓝做标签', starter.includes('BLUE_SOFT') && starter.includes('BLUE_DEEP'));
+check('starter deck 用暖橙做高亮', starter.includes("const WARM = '#F2994A'"));
+check('starter deck 没有旧 coral 命名', !/\bPEACH\b/.test(starter));
+
+const modelSrc = fs.readFileSync(path.join(SRC, 'model.ts'), 'utf8');
+check('默认主题 accent = 品牌蓝', /accent:\s*BRAND\.accent,/.test(modelSrc));
+
+/* ── 3. 对比度（用 token 的实际取值算） ───────────────────────────────── */
+console.log('\n— 对比度（WCAG 2.1） —');
+const T = {
+  accent: '#2F80ED',
+  accentInk: '#1c5bab',
+  accentOn: '#FFFFFF',
+  accentSolid: '#2470cf',
+  warm: '#F2994A',
+  warmDeep: '#D97E30',
+  warmOn: '#1E293B',
+  chrome: '#F1F5FB',
+  surface: '#FFFFFF',
+  ink: '#0D1B2E',
+  paper: '#F2F0EA',
+  blueSoft: '#8AB4F0',
+  blueDeep: '#1c5bab',
+};
+const pairs = [
+  ['主按钮白字 / 品牌蓝实底', T.accentOn, T.accentSolid, 4.5],
+  ['词标蓝字 / 页面底色', T.accentInk, T.chrome, 4.5],
+  ['暖橙上的深墨字', T.warmOn, T.warm, 4.5],
+  ['夜ground上的浅蓝标签', T.blueSoft, T.ink, 4.5],
+  ['纸面底上的深蓝标签', T.blueDeep, T.paper, 4.5],
+  ['深蓝实底白字（hover）', T.accentOn, '#1c5bab', 4.5],
+];
+for (const [name, fg, bg, min] of pairs) {
+  const r = ratio(fg, bg);
+  check(name + ' ≥ ' + min + ':1', r !== null && r >= min, r === null ? 'bad colour' : r.toFixed(2) + ':1');
+}
+/* 亮品牌蓝压白字只有 3.87:1 —— 所以实底用的是深一档的蓝。这条把「为什么有
+   两个蓝」写成断言：哪天有人把实底改成 #2F80ED，这里立刻红。 */
+const brightWhite = ratio('#FFFFFF', '#2F80ED');
+console.log(`  （品牌蓝 #2F80ED 压白字只有 ${brightWhite.toFixed(2)}:1，所以实底用 #2470cf）`);
+const solidWhite = ratio('#FFFFFF', '#2470cf');
+check('实底蓝压白字 ≥ 4.5:1（比亮品牌蓝更达标）', solidWhite >= 4.5, solidWhite.toFixed(2) + ':1');
+
+/* ── 4. 浅底上的暖橙文字（换色时踩过的坑） ───────────────────────────── */
+console.log('\n— 浅底文字的暖橙 —');
+/* WARM (#F2994A) 与 WARM_DEEP (#D97E30) 是暗底上的填充与强调色；作为浅底
+   上的文字它们只有 1.95:1 / 2.64:1，远低于 13px 粗体要的 4.5:1。所以浅底
+   文字另有一档压深的暖橙 WARM_INK。 */
+const warmInk = /const WARM_INK = '(#[0-9A-Fa-f]{6})'/.exec(starter);
+check('starter deck 有 WARM_INK（浅底文字专用的压深暖橙）', !!warmInk);
+if (warmInk) {
+  const onPaper = ratio(warmInk[1], T.paper);
+  const onWhite = ratio(warmInk[1], T.surface);
+  check('WARM_INK / 纸面底 ≥ 4.5:1', onPaper >= 4.5, onPaper.toFixed(2) + ':1');
+  check('WARM_INK / 白卡片 ≥ 4.5:1', onWhite >= 4.5, onWhite.toFixed(2) + ':1');
+  check('SHIPPED 标签用 WARM_INK（不是 WARM_DEEP）', /html: 'SHIPPED'[\s\S]{0,240}color: WARM_INK/.test(starter));
+  check('YOU TYPE 标签用 WARM_INK（不是 WARM_DEEP）', /html: 'YOU TYPE'[\s\S]{0,240}color: WARM_INK/.test(starter));
+}
+check('WARM_DEEP 在纸底只有 2.64:1，不能当浅底文字色', ratio(T.warmDeep, T.paper) < 4.5, ratio(T.warmDeep, T.paper).toFixed(2) + ':1');
+
+/* 暗底上的次要文字（键帽标签、说明文案）也要看得清：它们的 alpha 决定
+   对比度，别被调回 0.55/0.6 —— 那是 3.4~4.5:1 的线以下。 */
+const secondary = [...starter.matchAll(/color: 'rgba\(182,193,210,([0-9.]+)\)'/g)].map((m) => parseFloat(m[1]));
+check('暗底次要文字的 alpha ≥ 0.72（≥4.8:1）', secondary.length > 0 && secondary.every((a) => a >= 0.72), secondary.join(', '));
+
+/* ── 5. 启动闪屏 ─────────────────────────────────────────────────────── */
+console.log('\n— 启动闪屏 —');
+const splashMatch = /<div class="bs-mark">([\s\S]*?)<\/div>/.exec(indexHtml);
+check('闪屏有标记', !!splashMatch);
+if (splashMatch) {
+  const svg = /<svg[\s\S]*?<\/svg>/.exec(splashMatch[1]);
+  check('闪屏用内联 SVG 画标记', !!svg);
+  if (svg) {
+    /* 闪屏不能 import brand.ts（那时模块还没跑），所以它内联了一份。
+       这里逐条核对它与事实源一致：少一条路径，闪屏就会缺一块。
+       只数图元（rect/path/circle），<svg> 外壳不算图元。 */
+    const shapes = (s) => (s.match(/<(rect|path|circle)\b[^>]*>/g) || []).length;
+    const iconPaths = shapes(brandModule.BRAND_ICON);
+    const splashPaths = shapes(svg[0]);
+    check('闪屏与 brand.ts 的图元数一致', iconPaths === splashPaths, iconPaths + ' vs ' + splashPaths);
+    /* 逐个图元比对（归一化空白后）——个数对但形状不同也要红。 */
+    const norm = (s) => (s.match(/<(rect|path|circle)\b[^>]*>/g) || []).map((x) => x.replace(/\s+/g, ' ')).join('\n');
+    check('闪屏与 brand.ts 的图元逐个相同', norm(svg[0]) === norm(brandModule.BRAND_ICON));
+    check('闪屏用了品牌蓝', svg[0].includes('#2F80ED'));
+    check('闪屏用了暖橙', svg[0].includes('#F2994A'));
+    check('闪屏没有旧的 coral', !/#ff9e8a/i.test(svg[0]));
+  }
+}
+check('闪屏文字是品牌蓝 + 暖橙', /\.bs-word b\{color:#F2994A/.test(indexHtml));
+
+
+/* ── 汇总 ────────────────────────────────────────────────────────────── */
+console.log('\n' + '─'.repeat(60));
+if (failures.length) {
+  console.log(`✗ ${pass} 通过, ${failures.length} 失败`);
+  for (const f of failures) console.log('  · ' + f);
+  process.exit(1);
+}
+console.log(`✓ ${pass} 通过, 0 失败`);

@@ -1,0 +1,28 @@
+{
+  "name": "wizdeck",
+  "private": true,
+  "version": "1.0.0",
+  "license": "MIT",
+  "description": "WizDeck —— 自包含的演示引擎：单文件外壳 + 本地桥的原生 PPTX 互操作",
+  "type": "module",
+  "scripts": {
+    "install:app": "npm --prefix slides install",
+    "build": "node scripts/build-shell.mjs",
+    "build:sealtest": "node scripts/build-shell.mjs --out dist-sealtest --seal",
+    "dev": "npm --prefix slides run dev",
+    "bridge": "node bridge/serve.mjs",
+    "test": "node scripts/test-all.mjs",
+    "test:shell": "node scripts/test-shell-boot.mjs",
+    "test:brand": "node scripts/test-brand.mjs",
+    "test:bridge": "node scripts/test-bridge-pptx.mjs",
+    "test:formula": "node scripts/test-formula-import.mjs",
+    "test:hifidelity": "node scripts/test-hifidelity-export.mjs",
+    "test:generate": "node scripts/test-generate.mjs",
+    "test:generate-ui": "node scripts/test-generate-ui.mjs",
+    "convert": "node convert/cli.mjs",
+    "rebrand": "node scripts/rebrand-wizdeck.mjs"
+  },
+  "engines": {
+    "node": ">=22.6"
+  }
+}
