@@ -3,30 +3,33 @@
 /**
  * 生成工作台的共用常量：主题预设、语气、语言。
  *
- * 为什么这里不再有「模型设置」：改造前密钥是从界面填、随请求发给本机桥的。
- * 现在前端与后端分开部署，密钥属于**服务端**（环境变量或宿主注入的 provider），
- * 页面从头到尾没见过它 —— 也就没有可以在 localStorage 里泄漏的副本。
- * 后端没配模型时，`/api/v1/health` 会说缺哪一项，界面把那句话原样显示。
+ * 模型配置现在由 `aisettings.ts` 的对话框写进服务端：密钥只在保存时随同源
+ * PUT 发给后端，界面不把它写进 localStorage，重新打开时服务端只回 keySet。
+ * 环境变量仍然可以作为部署默认值；后端没配模型时，`/api/v1/health` 会给出
+ * 缺哪一项，首屏把那句话变成「配置模型」入口。
  *
  * 预设名与 server/core/build-deck.mjs 的 THEMES 同源（那边是唯一真相：颜色
  * 与落位都在服务端算）；这里的色板只用于芯片预览，不参与渲染。
  */
 import { t } from './i18n.ts'
 
-export const GEN_THEMES = ['ink', 'dusk', 'paper'] as const
+/* 三套预设 = TeacherWiz 的色板（真相在 server/core/build-deck.mjs 的 THEMES）：
+   白底品牌蓝 / 极光浅蓝 / 深夜讲堂。芯片上只显示「底色 + 主色 + 暖色」三块，
+   让人一眼看出这不是另一个产品。 */
+export const GEN_THEMES = ['brand', 'aurora', 'night'] as const
 export type GenTheme = (typeof GEN_THEMES)[number]
 
 export const GEN_THEME_LABEL: Record<GenTheme, string> = {
-  ink: 'Ink blue',
-  dusk: 'Dusk violet',
-  paper: 'Paper ink',
+  brand: '品牌蓝白',
+  aurora: '极光浅蓝',
+  night: '深夜讲堂',
 }
 
 /** 芯片上的三块色板（只看个大概，真相在服务端）。 */
 export const GEN_THEME_SWATCH: Record<GenTheme, [string, string, string]> = {
-  ink: ['#0A111E', '#5B8CFF', '#6FE3C1'],
-  dusk: ['#150F24', '#F0A35E', '#C0A8FF'],
-  paper: ['#F7F2E8', '#C4472F', '#1F6F63'],
+  brand: ['#FFFFFF', '#2F80ED', '#F2994A'],
+  aurora: ['#EAF2FD', '#1c5bab', '#F2994A'],
+  night: ['#16273E', '#8AB4F0', '#F2994A'],
 }
 
 export const GEN_TONES = [

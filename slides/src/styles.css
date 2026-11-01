@@ -18,7 +18,10 @@
  */
 :root, :root[data-theme="light"] {
   --ink: #1E293B;
-  --ink-2: #475569;
+  /* TeacherWiz --text-2 / --text-3：次级与三级文字。以前这里是 #475569
+     （另一支更冷的灰），和宿主并排放会看出两套灰。 */
+  --ink-2: #5A6B82;
+  --ink-3: #93A2B6;
   --chrome: #F1F5FB;
   --chrome-2: #E8EEF7;
   --line: #E2E9F1;
@@ -35,10 +38,18 @@
      blue TeacherWiz uses for its hover state, so the family still matches. */
   --accent-solid: #2470cf;
   --accent-solid-hover: #1c5bab;
+  /* TeacherWiz 的浅蓝梯队 --brand-050/100/300：选中底、浅色标签、次级按钮。 */
+  --accent-050: #EAF2FD;
+  --accent-100: #DCEAFB;
+  --accent-300: #8AB4F0;
   --blue: #4C8FF0;           /* guidance blue: handles, guides, outlines — a
                                 handle must never read as a brand fill */
   --warm: #F2994A;           /* the sparkle's colour: the update button, the
                                 warm accent, the book's right page */
+  --warm-deep: #d97e30;      /* TeacherWiz --warm-600 */
+  --warm-050: #FDF1E6;       /* TeacherWiz --warm-050：暖色浅底 */
+  --success: #27AE60;        /* TeacherWiz --success */
+  --danger: #E05A64;         /* TeacherWiz --danger */
   --warm-ink: #9a5410;       /* warm-coloured TEXT on the chrome's own surfaces */
   --warm-on: #1E293B;        /* text sitting ON the solid --warm fill */
   --navy: #16273E;           /* deep brand ink: toasts, rings, avatar glyphs */
@@ -47,6 +58,16 @@
   --grid-dot: #d5dde9;       /* the canvas dot grid behind the stage */
   --chip: rgb(255 255 255 / 0.85);   /* translucent label over a thumbnail */
   --slide-shadow: 0 10px 40px rgb(20 30 45 / 0.18), 0 2px 8px rgb(20 30 45 / 0.10);
+  /* TeacherWiz 的极光底：品牌蓝 / 暖橙 / 成功绿三团低饱和光斑。起始屏用它，
+     和宿主里任何一页并排都像同一个产品。 */
+  --aurora:
+    radial-gradient(58rem 38rem at 10% -6%, rgb(47 128 237 / 0.15), transparent 62%),
+    radial-gradient(50rem 32rem at 102% 14%, rgb(242 153 74 / 0.13), transparent 60%),
+    radial-gradient(46rem 34rem at 52% 108%, rgb(39 174 96 / 0.10), transparent 62%),
+    linear-gradient(180deg, #F5F8FD 0%, var(--chrome) 100%);
+  --glass: rgb(255 255 255 / 0.72);
+  --glass-border: rgb(255 255 255 / 0.62);
+  --glass-blur: blur(16px) saturate(1.4);
 }
 
 /* DARK — the same roles, not the same values. `--ink` is the chrome's
@@ -54,6 +75,7 @@
 :root[data-theme="dark"] {
   --ink: #e7eaf0;
   --ink-2: #b3bcca;
+  --ink-3: #8b95a4;
   --chrome: #161b24;
   --chrome-2: #1f2632;
   --line: #2c3543;
@@ -69,6 +91,13 @@
   --accent-solid-hover: #1c5bab;
   --blue: #7aa5f5;           /* lifted: #4C8FF0 is unreadable on dark chrome */
   --warm: #F2994A;
+  --warm-deep: #d97e30;
+  --warm-050: rgb(242 153 74 / 0.14);
+  --accent-050: rgb(47 128 237 / 0.16);
+  --accent-100: rgb(47 128 237 / 0.26);
+  --accent-300: #8AB4F0;
+  --success: #27AE60;
+  --danger: #E05A64;
   --warm-ink: #f0b74e;
   --warm-on: #3a2a00;
   --navy: #0d1b2e;
@@ -79,6 +108,12 @@
   /* deeper: a light slide on a dark canvas needs more separation than the
      same slide on a light one */
   --slide-shadow: 0 14px 48px rgb(0 0 0 / 0.55), 0 2px 10px rgb(0 0 0 / 0.4);
+  --aurora: radial-gradient(58rem 38rem at 10% -6%, rgb(47 128 237 / 0.22), transparent 62%),
+    radial-gradient(50rem 32rem at 102% 14%, rgb(242 153 74 / 0.12), transparent 60%),
+    linear-gradient(180deg, #131a24 0%, var(--chrome) 100%);
+  --glass: rgb(30 37 47 / 0.72);
+  --glass-border: rgb(255 255 255 / 0.08);
+  --glass-blur: blur(16px) saturate(1.2);
 }
 
 :root {
@@ -96,7 +131,8 @@
 html, body {
   margin: 0;
   height: 100%;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  /* TeacherWiz --font-sans：中文族在前，和宿主同一条栈。 */
+  font-family: 'Microsoft YaHei', 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   color: var(--ink);
   background: var(--chrome);
   overscroll-behavior: none;
@@ -2655,132 +2691,6 @@ dialog.ed-gendialog .ed-genai .ed-genremember,
 dialog.ed-gendialog .ed-genai-ok,
 .wd-start .ed-genai-ok { margin-top: 10px; font-size: 12px; color: #667; }
 
-/* ── generation workbench start screen ───────────────────────────────────
-   Covers the mounted editor until a topic is generated, the last session is
-   continued, or the person walks into the editor as is. Dark studio panel on
-   the left (the form), quiet hero on the right — the same split the retired
-   4180 Studio used, so the muscle memory carries over. */
-.wd-start {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  display: flex;
-  background: #0B1220;
-  color: #E8EEF7;
-  font-family: inherit;
-}
-.wd-start-form {
-  width: 400px;
-  flex: 0 0 400px;
-  padding: 26px 24px 30px;
-  overflow-y: auto;
-  background: #101A2C;
-  border-right: 1px solid #1D2A40;
-  font-size: 13px;
-}
-.wd-start-brand { display: flex; align-items: center; gap: 8px; margin-bottom: 18px; }
-.wd-start-brand strong { font-size: 16px; letter-spacing: 0.2px; color: #EAF2FD; }
-.wd-start-mark { display: block; flex: none; }
-.wd-start-brand span { color: #8CA0BD; font-size: 12px; }
-.wd-start-form label { display: block; margin-bottom: 12px; color: #AEBDD2; font-size: 12px; font-weight: 600; }
-.wd-start-form input,
-.wd-start-form textarea,
-.wd-start-form select {
-  display: block;
-  width: 100%;
-  /* 「THE FIELD」那条零特异度规则把高度钉死在 26px；这里要按自己的内边距
-     长高，否则 12px 的字被 26px 的盒子切掉上半截。 */
-  height: auto;
-  margin-top: 5px;
-  padding: 8px 10px;
-  border: 1px solid #263650;
-  border-radius: 8px;
-  background: #0C1524;
-  color: #E8EEF7;
-  font: inherit;
-}
-.wd-start-form textarea { resize: vertical; min-height: 64px; }
-.wd-start-row { display: flex; gap: 10px; }
-.wd-start-row label { flex: 1; }
-.wd-start-themelabel,
-.wd-start-ailabel { margin: 14px 0 6px; color: #AEBDD2; font-size: 12px; font-weight: 600; }
-.wd-start-aistate { margin-left: 6px; font-weight: 500; color: #6FE3C1; }
-.wd-start-themes { display: flex; gap: 8px; }
-.wd-start-themes button {
-  flex: 1;
-  padding: 8px 6px 7px;
-  border: 1px solid #263650;
-  border-radius: 10px;
-  background: #0C1524;
-  color: #AEBDD2;
-  cursor: pointer;
-  font: inherit;
-  font-size: 12px;
-}
-.wd-start-themes button.is-active { border-color: #7C93FF; color: #E8EEF7; }
-.wd-start-swatch { display: flex; gap: 3px; justify-content: center; margin-bottom: 6px; }
-.wd-start-swatch i { width: 22px; height: 14px; border-radius: 4px; display: block; }
-.wd-start-themename { display: block; }
-.wd-start .ed-genai { border-color: #263650; background: #0C1524; }
-.wd-start .ed-genai-h { color: #8CA0BD; }
-.wd-start .ed-genremember { color: #AEBDD2; }
-.wd-start .ed-genai-ok { color: #8CA0BD; }
-.wd-start .ed-generr { min-height: 18px; margin-top: 8px; color: #FF9B8A; font-size: 12px; }
-.wd-start-go {
-  width: 100%;
-  margin-top: 6px;
-  padding: 11px 14px;
-  border: 0;
-  border-radius: 10px;
-  background: linear-gradient(180deg, #8FA2FF, #6E7FF0);
-  color: #0B1220;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.wd-start-go:disabled { opacity: 0.6; cursor: default; }
-.wd-start-enter {
-  width: 100%;
-  margin-top: 8px;
-  padding: 9px 14px;
-  border: 1px solid #263650;
-  border-radius: 10px;
-  background: transparent;
-  color: #AEBDD2;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-.wd-start-enter:disabled { opacity: 0.6; cursor: default; }
-.wd-start-entermeta { display: block; margin-top: 3px; color: #66799A; font-size: 11px; }
-.wd-start-hero { flex: 1; display: flex; align-items: center; justify-content: center; padding: 40px; }
-.wd-start-hero-card {
-  max-width: 760px;
-  padding: 44px 48px;
-  border-radius: 18px;
-  background: #101A2C;
-  text-align: center;
-}
-.wd-start-hero-card h1 { font-size: 26px; margin-bottom: 12px; }
-.wd-start-hero-card p { color: #8CA0BD; line-height: 1.7; margin-bottom: 22px; }
-.wd-start-samples { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
-.wd-start-samples button {
-  padding: 8px 14px;
-  border: 1px solid #263650;
-  border-radius: 999px;
-  background: transparent;
-  color: #AEBDD2;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.wd-start-samples button:hover { color: #E8EEF7; border-color: #3A4E70; }
-/* 窄窗口（分屏、小笔记本）里两栏会把表单挤到要横向滚动：右栏是让位的那一个，
-   表单才是这屏要办的事。 */
-@media (max-width: 860px) {
-  .wd-start-hero { display: none; }
-}
 .ed-dialog-actions {
   display: flex;
   justify-content: flex-end;
@@ -2800,6 +2710,86 @@ dialog.ed-gendialog .ed-genai-ok,
   color: var(--accent-on);
   background: var(--accent-solid);
 }
+
+/* ————— model settings dialog —————
+   密钥输入框只在这一刻有值；重新打开时服务端只回 keySet，密码框是空的。 */
+dialog.ed-aisettings {
+  border: 0;
+  border-radius: 16px;
+  padding: 22px;
+  width: min(520px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 24px 70px rgb(15 23 36 / 0.32);
+  font-size: 13px;
+  font-family: inherit;
+}
+dialog.ed-aisettings::backdrop { background: rgb(15 23 36 / 0.42); }
+dialog.ed-aisettings h2 { margin: 0 0 6px; font-size: 17px; }
+.ed-aisettings-lede { margin: 0 0 14px; color: var(--ink-2); line-height: 1.6; }
+.ed-aisettings-state {
+  margin-bottom: 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--accent-050);
+  color: var(--accent-ink);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-all;
+}
+.ed-aisettings-state.is-warn { background: var(--warm-050); color: var(--warm-ink); }
+dialog.ed-aisettings label {
+  display: block;
+  margin: 12px 0 0;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+dialog.ed-aisettings input {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 5px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+dialog.ed-aisettings input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(47 128 237 / 0.16);
+}
+dialog.ed-aisettings input:disabled { opacity: 0.55; }
+.ed-aisettings-hint { display: block; margin-top: 4px; color: var(--ink-3); font-size: 11.5px; line-height: 1.5; }
+.ed-aisettings-msg { min-height: 19px; margin-top: 10px; color: var(--ink-2); font-size: 12.5px; line-height: 1.5; }
+.ed-aisettings-msg.is-ok { color: var(--success); }
+.ed-aisettings-msg.is-err { color: var(--danger); }
+.ed-aisettings-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.ed-aisettings-actions .spacer { flex: 1; }
+.ed-aisettings-actions button {
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ed-aisettings-actions button:hover { border-color: var(--accent-300); }
+.ed-aisettings-actions button:disabled { opacity: 0.55; cursor: default; }
+.ed-aisettings-actions button.ai-clear { border-color: transparent; color: var(--danger); background: transparent; padding-left: 2px; }
+.ed-aisettings-actions button.ai-clear:hover { color: var(--danger); text-decoration: underline; }
+.ed-aisettings-actions button.ai-save { border: 0; background: var(--accent-solid); color: var(--accent-on); }
+.ed-aisettings-actions button.ai-save:hover { background: var(--accent-solid-hover); }
 
 /* ————— tables ————— */
 .wizdeck-el-table { overflow: visible; }
@@ -3112,29 +3102,59 @@ input.ed-toggle { width: 16px; height: 16px; accent-color: var(--accent); cursor
 }
 .ed-swatch:hover { transform: scale(1.15); }
 .ed-swatch.is-on { outline: 2px solid var(--blue); outline-offset: 1px; }
-/* ————— 生成工作台（两阶段）：首屏与 ⋯ 对话框共用 —————
-   一套样式两种底色：编辑器里的对话框是浅色，首屏是深色工作室。
-   用局部变量做主题，免得同一套控件写两遍。 */
-.wd-gen {
-  --wd-fg: var(--ink);
-  --wd-muted: var(--muted);
-  --wd-line: var(--line);
-  --wd-field: #fff;
-  --wd-accent: var(--accent);
-  --wd-err: #C0392B;
-  display: block;
-  color: var(--wd-fg);
+
+/* ============================================================================
+   起始屏 + 生成工作台 + 大纲编辑器 —— TeacherWiz 的玻璃语言
+   ----------------------------------------------------------------------------
+   这套界面之前是「深色工作室」（#0B1220 底、深蓝面板）。深色本身没问题，问题是
+   它不是宿主的样子：TeacherWiz 全站是**浅色玻璃 + 品牌蓝极光底**（tokens.css
+   的 --aurora / --glass / --brand-500）。一份课件从这里生成、又挂回宿主里给
+   学生看，第一屏就该像同一个产品。
+
+   所以这里全部改用设计令牌，不再写死任何颜色：
+     · 背景      var(--aurora)           三团低饱和光斑（蓝 / 橙 / 绿）
+     · 面板      var(--glass) + blur     半透明白，光斑透出来
+     · 卡片      var(--surface) + 阴影
+     · 主按钮    var(--accent-solid)     白字 4.5:1（#2F80ED 只有 3.87:1）
+     · 次按钮    描边 var(--line)，悬停 --accent-300
+     · 错误      var(--danger)
+   令牌本身在文件开头有亮/暗两套，所以深色模式自动跟着翻，不必再写一遍。
+   ========================================================================== */
+
+.wd-start {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  background: var(--aurora);
+  color: var(--ink);
+  font-family: inherit;
+}
+.wd-start-form {
+  width: 420px;
+  flex: 0 0 420px;
+  padding: 26px 24px 30px;
+  overflow-y: auto;
+  background: var(--glass);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  /* 玻璃面板贴在极光底上，需要一条比 --line 更实的边才分得开 —— 宿主侧栏
+     用的也是同一条玻璃边（--glass-border）。 */
+  border-right: 1px solid var(--line);
+  box-shadow: 2px 0 18px rgb(30 41 59 / 0.06);
   font-size: 13px;
 }
-.wd-start .wd-gen {
-  --wd-fg: #E8EEF7;
-  --wd-muted: #8CA0BD;
-  --wd-line: #263650;
-  --wd-field: #0C1524;
-  --wd-accent: #8FA2FF;
-  --wd-err: #FF9B8A;
-}
-.wd-gen label { display: block; margin-bottom: 12px; color: var(--wd-muted); font-size: 12px; font-weight: 600; }
+.wd-start-brand { display: flex; align-items: center; gap: 8px; margin-bottom: 18px; }
+.wd-start-brand strong { font-size: 16px; letter-spacing: 0.2px; color: var(--ink); }
+.wd-start-mark { display: block; flex: none; }
+.wd-start-brand span { color: var(--ink-3); font-size: 12px; }
+
+/* 表单控件：白底、细描边、聚焦时品牌蓝环（和宿主的 --ring 同一条观感） */
+.wd-start-form label,
+.wd-gen label { display: block; margin-bottom: 12px; color: var(--ink-2); font-size: 12px; font-weight: 600; }
+.wd-start-form input,
+.wd-start-form textarea,
+.wd-start-form select,
 .wd-gen input,
 .wd-gen textarea,
 .wd-gen select {
@@ -3143,73 +3163,202 @@ input.ed-toggle { width: 16px; height: 16px; accent-color: var(--accent); cursor
   height: auto;
   margin-top: 5px;
   padding: 8px 10px;
-  border: 1px solid var(--wd-line);
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--wd-field);
-  color: var(--wd-fg);
+  background: var(--field);
+  color: var(--ink);
   font: inherit;
   font-size: 13px;
+  transition: border-color 150ms var(--ease-out, ease), box-shadow 150ms var(--ease-out, ease);
 }
-.wd-gen textarea { resize: vertical; }
-.wd-gen-grid { display: block; }
+.wd-start-form input:focus,
+.wd-start-form textarea:focus,
+.wd-start-form select:focus,
+.wd-gen input:focus,
+.wd-gen textarea:focus,
+.wd-gen select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(47 128 237 / 0.16);
+}
+.wd-start-form textarea,
+.wd-gen textarea { resize: vertical; min-height: 64px; line-height: 1.55; }
 .wd-gen-row { display: flex; gap: 10px; }
 .wd-gen-row label { flex: 1; }
-.wd-gen-label { margin: 4px 0 6px; color: var(--wd-muted); font-size: 12px; font-weight: 600; }
-.wd-gen-hint { display: block; font-weight: 400; color: var(--wd-muted); opacity: 0.8; margin: -2px 0 2px; }
+.wd-gen-label { margin: 4px 0 6px; color: var(--ink-2); font-size: 12px; font-weight: 600; }
+.wd-gen-hint { display: block; font-weight: 400; color: var(--ink-3); margin: -2px 0 2px; line-height: 1.5; }
 .wd-gen-file { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
-.wd-gen-filemeta { font-weight: 400; font-size: 11.5px; color: var(--wd-muted); }
-.wd-gen .gen-pick,
-.wd-outline-tools button {
-  padding: 6px 10px;
-  border: 1px solid var(--wd-line);
-  border-radius: 8px;
-  background: transparent;
-  color: var(--wd-muted);
+.wd-gen-filemeta { font-weight: 400; font-size: 11.5px; color: var(--ink-3); }
+
+/* 主题芯片：白卡 + 三块色板，选中用品牌蓝描边 + 极浅蓝底 */
+.wd-start-themes { display: flex; gap: 8px; }
+.wd-start-themes button {
+  flex: 1;
+  padding: 8px 6px 7px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink-2);
+  cursor: pointer;
   font: inherit;
   font-size: 12px;
-  cursor: pointer;
+  transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
 }
-.wd-gen .gen-pick:hover,
-.wd-outline-tools button:hover { color: var(--wd-fg); }
-.wd-gen-ai { margin: 2px 0 10px; padding: 8px 10px; border-radius: 8px; background: rgba(47,128,237,.08); color: var(--wd-muted); font-size: 12px; line-height: 1.5; }
-.wd-gen-ai b { color: var(--wd-fg); }
-.wd-gen-ai.is-warn { background: rgba(242,153,74,.12); color: var(--wd-err); }
-.wd-gen .ed-generr { min-height: 18px; margin-top: 6px; color: var(--wd-err); font-size: 12px; }
+.wd-start-themes button:hover { border-color: var(--accent-300); }
+.wd-start-themes button.is-active {
+  border-color: var(--accent);
+  background: var(--accent-050);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.wd-start-swatch { display: flex; gap: 3px; justify-content: center; margin-bottom: 6px; }
+.wd-start-swatch i {
+  width: 22px; height: 14px; border-radius: 4px; display: block;
+  border: 1px solid rgb(30 41 59 / 0.08);
+}
+.wd-start-themename { display: block; }
+
+/* 主/次按钮 */
 .wd-gen-actions { display: flex; gap: 8px; margin-top: 8px; }
 .wd-gen-actions button {
   flex: 1;
   padding: 11px 14px;
-  border: 1px solid var(--wd-line);
+  border: 1px solid transparent;
   border-radius: 10px;
-  background: var(--wd-accent);
-  color: #fff;
+  background: var(--accent-solid);
+  color: var(--accent-on);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: var(--shadow-xs, 0 1px 2px rgb(30 41 59 / 0.05));
+  transition: background 150ms ease;
+}
+.wd-gen-actions button:hover { background: var(--accent-solid-hover); }
+.wd-gen-actions button:disabled { opacity: 0.55; cursor: default; box-shadow: none; }
+.wd-start .gen-pick,
+.wd-outline-tools button {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 150ms ease, color 150ms ease;
+}
+.wd-start .gen-pick:hover,
+.wd-outline-tools button:hover { color: var(--accent-ink); border-color: var(--accent-300); }
+.wd-start-go {
+  width: 100%;
+  margin-top: 6px;
+  padding: 11px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent-solid);
+  color: var(--accent-on);
   font: inherit;
   font-size: 14px;
   font-weight: 700;
   cursor: pointer;
 }
-.wd-start .wd-gen-actions button { background: linear-gradient(180deg, #8FA2FF, #6E7FF0); color: #0B1220; border: 0; }
-.wd-gen-actions button:disabled { opacity: 0.6; cursor: default; }
+.wd-start-go:disabled { opacity: 0.55; cursor: default; }
+.wd-start-enter {
+  width: 100%;
+  margin-top: 8px;
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.wd-start-enter:hover { border-color: var(--accent-300); color: var(--accent-ink); }
+.wd-start-enter:disabled { opacity: 0.55; cursor: default; }
+.wd-start-entermeta { display: block; margin-top: 4px; color: var(--ink-3); font-size: 11px; }
+.wd-start-foot { margin-top: 14px; }
 
-/* 大纲编辑器 */
+/* 生成工作台本体 */
+.wd-gen { display: block; color: var(--ink); font-size: 13px; }
+.wd-gen-grid { display: block; }
+.wd-gen-ai {
+  margin: 2px 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--accent-050);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.wd-gen-ai b { color: var(--accent-ink); }
+.wd-gen-ai.is-warn { background: var(--warm-050); color: var(--warm-ink); }
+.wd-gen-aihint { margin-top: 3px; color: var(--ink-2); }
+.wd-gen-source {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 10.5px;
+  line-height: 1.6;
+  opacity: 0.72;
+  vertical-align: 1px;
+}
+.wd-gen-config {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 7px;
+  padding: 2px 9px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  cursor: pointer;
+  vertical-align: 1px;
+}
+.wd-gen-config:hover { background: rgb(255 255 255 / 0.5); }
+.wd-gen-config:disabled { opacity: 0.55; cursor: default; }
+.wd-gen .ed-generr,
+.wd-start .ed-generr { min-height: 18px; margin-top: 6px; color: var(--danger); font-size: 12px; line-height: 1.5; }
+
+/* 大纲：摘要 + 关键结论 + 逐页编辑 */
 .wd-outline-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
-.wd-outline-title { font-size: 16px; font-weight: 700; color: var(--wd-fg); }
-.wd-outline-meta { font-size: 11.5px; color: var(--wd-muted); }
+.wd-outline-title { font-size: 16px; font-weight: 700; color: var(--ink); }
+.wd-outline-meta { font-size: 11.5px; color: var(--ink-3); }
 .wd-outline-summary textarea { min-height: 84px; }
-.wd-outline-key { margin: 4px 0 12px; padding: 10px 12px; border: 1px solid var(--wd-line); border-radius: 8px; }
-.wd-outline-key b { display: block; margin-bottom: 6px; font-size: 12px; color: var(--wd-muted); }
+.wd-outline-key {
+  margin: 4px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.wd-outline-key b { display: block; margin-bottom: 6px; font-size: 12px; color: var(--ink-2); }
 .wd-outline-key ul { margin: 0; padding-left: 18px; }
-.wd-outline-key li { margin: 2px 0; line-height: 1.5; }
-.wd-outline-warn { margin: 0 0 12px; font-size: 12px; color: var(--wd-muted); }
-.wd-outline-warn summary { cursor: pointer; }
-.wd-outline-warn ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.55; }
-.wd-outline-list { display: flex; flex-direction: column; gap: 10px; max-height: 42vh; overflow-y: auto; padding-right: 4px; }
-.wd-outline-row { border: 1px solid var(--wd-line); border-radius: 10px; padding: 8px 10px 6px; }
+.wd-outline-key li { margin: 2px 0; line-height: 1.5; color: var(--ink); }
+.wd-outline-warn { margin: 0 0 12px; font-size: 12px; color: var(--ink-2); }
+.wd-outline-warn summary { cursor: pointer; color: var(--accent-ink); }
+.wd-outline-warn ul { margin: 6px 0 0; padding-left: 18px; line-height: 1.55; color: var(--ink-2); }
+.wd-outline-list { display: flex; flex-direction: column; gap: 10px; max-height: 38vh; overflow-y: auto; padding-right: 4px; }
+.wd-outline-row {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px 6px;
+  background: var(--surface);
+}
+.wd-outline-row:focus-within { border-color: var(--accent-300); }
 .wd-outline-rowhead { display: flex; align-items: center; gap: 6px; }
 .wd-outline-no {
   flex: none; width: 22px; height: 22px; border-radius: 50%;
   display: grid; place-content: center;
-  background: rgba(47,128,237,.16); color: var(--wd-fg);
+  background: var(--accent-050); color: var(--accent-ink);
   font-size: 11px; font-weight: 700;
 }
 .wd-outline-rowhead .ol-kind { flex: none; width: 92px; margin: 0; padding: 5px 6px; font-size: 12px; }
@@ -3217,49 +3366,389 @@ input.ed-toggle { width: 16px; height: 16px; accent-color: var(--accent); cursor
 .wd-outline-rowbtns { display: flex; gap: 2px; flex: none; }
 .wd-outline-rowbtns button {
   width: 24px; height: 24px; padding: 0;
-  border: 1px solid var(--wd-line); border-radius: 6px;
-  background: transparent; color: var(--wd-muted);
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--surface); color: var(--ink-2);
   cursor: pointer; font: inherit; line-height: 1;
 }
-.wd-outline-rowbtns button:hover { color: var(--wd-fg); }
-.wd-outline-row .ol-points { margin: 6px 0 0; font-size: 12.5px; line-height: 1.5; }
+.wd-outline-rowbtns button:hover { color: var(--accent-ink); border-color: var(--accent-300); }
+.wd-outline-row .ol-points { margin: 6px 0 0; font-size: 12.5px; line-height: 1.55; }
 .wd-outline-row .ol-note { margin: 6px 0 0; font-size: 12px; }
 .wd-outline-tools { display: flex; gap: 8px; margin: 12px 0 4px; }
 
-/* 首屏右栏：我的课件 */
-.wd-start-hero { align-items: flex-start; overflow-y: auto; }
-.wd-start-hero-card { text-align: left; width: min(760px, 100%); padding: 34px 38px; }
-.wd-start-lede { margin-bottom: 18px; }
-.wd-decklist { display: flex; flex-direction: column; gap: 8px; }
-.wd-decklist-empty { padding: 18px; border: 1px dashed #263650; border-radius: 12px; color: #8CA0BD; text-align: center; }
-.wd-deck { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #1D2A40; border-radius: 12px; background: #0C1524; }
-.wd-deck:hover { border-color: #3A4E70; }
-.wd-deck-main { flex: 1; min-width: 0; }
-.wd-deck-title { font-size: 14px; font-weight: 600; color: #E8EEF7; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wd-deck-meta { margin-top: 3px; font-size: 11.5px; color: #66799A; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.wd-deck-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-.wd-deck-open { padding: 6px 12px; border: 0; border-radius: 8px; background: linear-gradient(180deg, #8FA2FF, #6E7FF0); color: #0B1220; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
-.wd-deck-open:disabled { opacity: 0.6; cursor: default; }
-.wd-deck-del { width: 26px; height: 26px; padding: 0; border: 1px solid #263650; border-radius: 8px; background: transparent; color: #66799A; cursor: pointer; font: inherit; line-height: 1; }
-.wd-deck-del:hover { color: #FF9B8A; border-color: #7A3A38; }
-.wd-start-foot { margin-top: 14px; }
-.wd-start-offline { padding: 16px; border: 1px solid #7A3A38; border-radius: 12px; background: rgba(192,57,43,.12); }
-.wd-start-offline b { color: #FF9B8A; }
-.wd-start-offline p { margin: 6px 0; color: #AEBDD2; font-size: 12.5px; line-height: 1.6; }
-.wd-start-offline code { display: inline-block; padding: 3px 8px; border-radius: 6px; background: #0C1524; color: #6FE3C1; font-size: 12px; }
-.wd-start-offlinenote { color: #66799A !important; }
-
-/* ⋯ → 生成：对话框放宽，装得下大纲 */
-.ed-gendialog-wide { width: min(760px, 94vw); max-height: 88vh; }
-.ed-genhost { max-height: 70vh; overflow-y: auto; padding-right: 4px; }
-
-/* 大纲一长，主按钮就被推到面板下方看不见了 —— 而它是这一步唯一要做的事。
-   让动作条吸在面板底部（面板本身在滚）。 */
+/* 大纲一长，主按钮会被推到面板下方 —— 它是这一步唯一要做的事，吸底。 */
 .wd-start .wd-gen-actions {
   position: sticky;
   bottom: 0;
   z-index: 2;
   padding: 10px 0 6px;
-  background: linear-gradient(180deg, rgba(16, 26, 44, 0) 0%, #101A2C 45%);
+  background: linear-gradient(180deg, rgb(241 245 251 / 0) 0%, var(--chrome) 45%);
 }
-.wd-start .wd-outline-list { max-height: 38vh; }
+
+/* 右栏：我的课件 */
+.wd-start-hero {
+  flex: 1;
+  display: flex;
+  align-items: center;          /* 内容少时居中，多时从顶部滚 */
+  justify-content: center;
+  padding: 40px;
+  overflow-y: auto;
+}
+.wd-start-hero-card {
+  width: min(760px, 100%);
+  padding: 34px 38px;
+  border-radius: 18px;
+  background: var(--glass);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--shadow-lg, 0 12px 32px rgb(30 41 59 / 0.14));
+}
+.wd-start-hero-card h1 { font-size: 24px; margin: 0 0 10px; color: var(--ink); }
+.wd-start-lede { margin: 0 0 18px; color: var(--ink-2); line-height: 1.7; }
+.wd-decklist { display: flex; flex-direction: column; gap: 8px; }
+.wd-decklist-empty {
+  padding: 22px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  color: var(--ink-3);
+  text-align: center;
+}
+.wd-deck {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.wd-deck:hover { border-color: var(--accent-300); box-shadow: var(--shadow-sm, 0 2px 8px rgb(30 41 59 / 0.05)); }
+.wd-deck-main { flex: 1; min-width: 0; }
+.wd-deck-title { font-size: 14px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wd-deck-meta { margin-top: 3px; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wd-deck-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.wd-deck-open {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent-solid);
+  color: var(--accent-on);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.wd-deck-open:hover { background: var(--accent-solid-hover); }
+.wd-deck-open:disabled { opacity: 0.55; cursor: default; }
+.wd-deck-del {
+  width: 26px; height: 26px; padding: 0;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); color: var(--ink-3);
+  cursor: pointer; font: inherit; line-height: 1;
+}
+.wd-deck-del:hover { color: var(--danger); border-color: var(--danger); }
+
+/* 服务端不可达：说清原因和命令，而不是留一个按了没反应的按钮 */
+.wd-start-offline {
+  padding: 16px;
+  border: 1px solid rgb(224 90 100 / 0.45);
+  border-radius: 12px;
+  background: rgb(224 90 100 / 0.08);
+}
+.wd-start-offline b { color: var(--danger); }
+.wd-start-offline p { margin: 6px 0; color: var(--ink-2); font-size: 12.5px; line-height: 1.6; }
+.wd-start-offline code {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--accent-ink);
+  font-size: 12px;
+}
+.wd-start-offlinenote { color: var(--ink-3) !important; }
+
+/* ⋯ → 生成：对话框放宽，装得下大纲 */
+.ed-gendialog-wide { width: min(760px, 94vw); max-height: 88vh; }
+.ed-genhost { max-height: 70vh; overflow-y: auto; padding-right: 4px; }
+
+/* 窄窗口（分屏、小笔记本）里两栏会把表单挤到要横向滚动：右栏让位。 */
+@media (max-width: 860px) {
+  .wd-start-hero { display: none; }
+}
+
+/* ============================================================================
+   顶栏与帮助面板：按钮与提示的观感
+   ----------------------------------------------------------------------------
+   删掉评论 / 打印 / 分享 / 语言四个入口之后，顶栏剩下的是一组很干净的动词。
+   这一段只做三件事：
+     1. 按钮有**可点的样子**：悬停给一层底、按下给品牌浅蓝、键盘聚焦给品牌环；
+     2. 分组之间用一条细线分开，而不是让人靠间距去猜哪几个是一组；
+     3. 「保存」是这一屏唯一的主操作，给它品牌蓝实底（白字 4.5:1）。
+   帮助面板从「两列纯文字」变成「分区卡片 + 键帽」：一眼能扫到那一组键，
+   扫不到时还有悬停高亮。
+   ========================================================================== */
+
+/* — 顶栏按钮 — */
+.ed-btn {
+  border-radius: 9px;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+.ed-btn:hover { background: var(--chrome-2); color: var(--ink); }
+.ed-btn:active { background: var(--accent-050); color: var(--accent-ink); }
+.ed-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 分组之间：一条 20px 的细线，比空白更能说明「这是两组」 */
+.ed-group + .ed-group { position: relative; margin-inline-start: 2px; padding-inline-start: 10px; }
+.ed-group + .ed-group::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  top: 50%;
+  translate: 0 -50%;
+  width: 1px;
+  height: 20px;
+  background: var(--line);
+}
+.ed-group-right::before { display: none; }   /* 右组靠 auto 边距分隔，不需要线 */
+
+/* 主操作：保存。品牌蓝实底 + 白字（4.5:1），悬停深一档。 */
+.ed-split > .ed-btn:first-child {
+  background: var(--accent-solid);
+  color: var(--accent-on);
+  font-weight: 600;
+}
+.ed-split > .ed-btn:first-child:hover { background: var(--accent-solid-hover); color: var(--accent-on); }
+.ed-split > .ed-btn:first-child:active { background: var(--accent-solid-hover); color: var(--accent-on); }
+.ed-split .ed-dirty { box-shadow: 0 0 0 2px var(--surface); }
+
+/* — 帮助面板 — */
+.ed-about.ed-help-box { width: 780px; max-height: 84vh; overflow-y: auto; }
+.ed-help-head {
+  position: sticky;
+  top: calc(-1 * var(--ed-about-pad, 0px));
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+.ed-help-head h2 { margin: 0; font-size: 18px; color: var(--ink); }
+.ed-help-close {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+}
+.ed-help-close:hover { color: var(--danger); border-color: var(--danger); background: rgb(224 90 100 / 0.06); }
+.ed-help-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.ed-help-cols { gap: 14px 18px; }
+.ed-help-sec {
+  margin: 0 0 14px;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.ed-help-sec h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-ink);
+}
+.ed-help-sec h3::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--accent);
+  flex: none;
+}
+.ed-help-row {
+  grid-template-columns: 116px 1fr;
+  gap: 10px;
+  padding: 5px 6px;
+  border-radius: 7px;
+  line-height: 1.5;
+  transition: background 120ms ease;
+}
+.ed-help-row:hover { background: var(--accent-050); }
+.ed-help-row kbd {
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: 0 1px 0 rgb(30 41 59 / 0.06);
+  color: var(--ink);
+  padding: 3px 7px;
+}
+.ed-help-tips { list-style: none; padding-inline-start: 0; margin: 2px 0 0; }
+.ed-help-tips li { position: relative; padding-left: 20px; margin: 5px 0; line-height: 1.55; }
+.ed-help-tips li::before {
+  content: '✓';
+  position: absolute;
+  inset-inline-start: 0;
+  color: var(--success);
+  font-weight: 700;
+}
+.ed-help-more { margin-top: 6px; }
+
+/* — 关于面板：留白与分组 — */
+.ed-about-head { align-items: center; gap: 12px; }
+.ed-about-head b { font-size: 15px; }
+.ed-about-head span { color: var(--ink-3); font-size: 12px; }
+.ed-about-auto { display: flex; align-items: center; gap: 8px; color: var(--ink-2); font-size: 13px; }
+.ed-about-auto select {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+.ed-about-meta-wrap { margin-top: 6px; }
+.ed-about-h { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; color: var(--accent-ink); margin-bottom: 4px; }
+.ed-about-meta { display: grid; grid-template-columns: 92px 1fr; align-items: center; gap: 10px; margin: 4px 0; }
+.ed-about-meta label { color: var(--ink-2); font-size: 12.5px; }
+.ed-about-meta input {
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+.ed-about-meta input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgb(47 128 237 / 0.16); }
+.ed-about-fine { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--ink-3); font-size: 11.5px; line-height: 1.6; }
+
+/* ============================================================================
+   保存按钮 / 帮助按钮 / 帮助面板：修三个实际问题
+   ----------------------------------------------------------------------------
+   1. 「保存」和它右边的小三角本来是**一枚**实心药丸（D1：保存是每次会话的终点，
+      两半必须同色）。改成品牌蓝时只涂到了左半，右半还是墨色 —— 看起来像被劈开。
+      这里把两半一起涂成一枚药丸，分隔线用同一蓝色的浅一档，而不是换色。
+   2. 未保存的圆点原来是深蓝 + 墨环，落在蓝底上等于隐形，只剩一个洞。改成暖橙点
+      + 白色环（TeacherWiz 的「有未保存」就是暖橙）。
+   3. 帮助面板的滚动条贴在方形右边缘上，圆角被切掉。改成：盒子 flex 纵向、只有
+      内容区滚动、滚动条收进内边距里，并给它一条细圆角条。
+   ========================================================================== */
+
+/* — 保存：一枚品牌蓝药丸，两半同色 — */
+.ed-split > .ed-btn:first-child,
+.ed-split-caret {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: var(--accent-on);
+}
+/* 两半之间的分隔线：同一蓝色压深一档，而不是跳成墨色 */
+.ed-split-caret { border-inline-start-color: color-mix(in srgb, var(--accent-on) 30%, var(--accent-solid)); }
+.ed-split > .ed-btn:first-child:hover,
+.ed-split-caret:hover {
+  background: var(--accent-solid-hover);
+  border-color: var(--accent-solid-hover);
+}
+.ed-split > .ed-btn:first-child:focus-visible,
+.ed-split-caret:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 未保存圆点：暖橙 + 白环，落在蓝底上看得见 */
+.ed-split > .ed-btn:first-child .ed-dirty { top: 50%; inset-inline-end: 5px; translate: 0 -50%; width: 8px; height: 8px; }
+.ed-split > .ed-btn:first-child .ed-dirty.on {
+  background: var(--warm);
+  box-shadow: 0 0 0 2px var(--accent-solid), 0 0 0 3px var(--accent-on);
+}
+
+/* — 帮助按钮：和右边一组同一基线 — */
+.ed-btn-help { min-width: 32px; min-height: 32px; padding: 0; border-radius: 9px; }
+.ed-btn-help .ed-help-q { font-size: 14px; font-weight: 800; line-height: 1; }
+
+/* — 标志现在是 span，不是按钮：去掉按钮的默认行为 — */
+.ed-logo { cursor: default; user-select: none; }
+
+/* — 帮助面板：圆角 + 内滚 + 细滚动条 — */
+.ed-about.ed-help-box {
+  display: flex;
+  flex-direction: column;
+  width: 780px;
+  max-height: 84vh;
+  overflow: hidden;              /* 圆角要把内容裁进去 */
+  border-radius: 16px;
+  padding: 20px 16px 20px 20px;
+}
+.ed-help-head {
+  position: static;              /* 盒子不滚，标题就不会被卷走 */
+  flex: none;
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+  background: none;
+}
+.ed-help-cols {
+  overflow-y: auto;
+  padding-right: 10px;           /* 滚动条收进来，压在圆角之内 */
+  scrollbar-width: thin;
+  scrollbar-color: #CDD6E2 transparent;
+}
+.ed-help-cols::-webkit-scrollbar { width: 8px; }
+.ed-help-cols::-webkit-scrollbar-track { background: transparent; }
+.ed-help-cols::-webkit-scrollbar-thumb { background: #CDD6E2; border-radius: 999px; }
+.ed-help-cols::-webkit-scrollbar-thumb:hover { background: #B6C2D2; }
+
+/* 保存药丸：两半必须无缝拼在一起（后加的 .ed-btn{border-radius:9px} 会覆盖
+   右侧小三角的 0/8/8/0，使两半之间露出一个圆角缺口）。 */
+.ed-split .ed-split-caret { border-radius: 0 8px 8px 0; }
+.ed-split > .ed-btn:first-child { border-radius: 8px 0 0 8px; }
+/* 分隔线：同蓝色压深一档；两半之间不留边框缝 */
+.ed-split > .ed-btn:first-child { border-inline-end: 0; }
+.ed-split .ed-split-caret { border-inline-start: 1px solid color-mix(in srgb, var(--accent-on) 30%, var(--accent-solid)); }
+
+/* 未保存圆点：回到右上角的小徽标位置，别压在「保存」两个字上 */
+.ed-split > .ed-btn:first-child .ed-dirty {
+  top: 3px;
+  inset-inline-end: 3px;
+  translate: none;
+  width: 7px;
+  height: 7px;
+}
+.ed-split > .ed-btn:first-child .ed-dirty.on {
+  background: var(--warm);
+  box-shadow: 0 0 0 2px var(--accent-solid);
+}
+/* 有圆点时给文字留出右上角的位置，避免压字 */
+.ed-split > .ed-btn:first-child:has(.ed-dirty.on) { padding-inline-end: 14px; }
+
+/* 圆点在「不脏」的时候必须完全消失：早期那条 `.ed-split .ed-dirty
+   { box-shadow: 0 0 0 2px var(--surface) }` 在蓝色药丸上画出一个白环，
+   看着像按钮上破了个洞。只有 .on 才该有样子。 */
+.ed-split > .ed-btn:first-child .ed-dirty,
+.ed-split > .ed-btn:first-child .ed-dirty:not(.on) { box-shadow: none; background: transparent; }
+.ed-split > .ed-btn:first-child .ed-dirty.on {
+  background: var(--warm);
+  box-shadow: 0 0 0 2px var(--accent-solid);
+}
+
+/* 右侧那一组必须贴边。上面那条 `.ed-group + .ed-group`（分组分隔线）的特异度
+   比 `.ed-group-right` 高，把它的 `margin-inline-start: auto` 覆盖成了 2px ——
+   于是「保存 + ?」被顶到离右边 150px 的地方，看着像没靠右。 */
+.ed-group.ed-group-right {
+  margin-inline-start: auto;
+  padding-inline-start: 0;
+}
+.ed-group.ed-group-right::before { display: none; }

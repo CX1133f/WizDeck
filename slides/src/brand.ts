@@ -40,6 +40,11 @@ export const BRAND = {
   /** Guidance blue: handles, guides, outlines — lighter, so it never reads
    *  as a brand fill next to --accent. */
   guide: '#4C8FF0',
+  /** TeacherWiz --brand-050/100/300：浅蓝底、浅蓝边、中间过渡蓝。
+   *  表格头、标签、选中底都用这一组，别处不要再写死 #EAF2FD。 */
+  accent050: '#EAF2FD',
+  accent100: '#DCEAFB',
+  accent300: '#8AB4F0',
   /** Warm accent: the sparkle, the update button, the book's right page. */
   warm: '#F2994A',
   /** Warm, one step deeper — used for text on the warm fill. */

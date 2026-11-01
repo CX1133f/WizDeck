@@ -24,13 +24,19 @@ export function normalizeTheme(theme) {
 /**
  * @param {{ ai?: object, timeouts?: {outline?: number, deck?: number} }} config
  *   ai.provider 可由宿主直接注入（TeacherWiz 的模型网关）；否则读环境变量。
+ *   ai.resolve 是更动态的一层：网页配置可以在进程运行中改变它，pipeline 每次
+ *   生成时重新问一次，不必重启服务。
  */
 export function createPipeline(config = {}) {
   const timeouts = { outline: 180_000, deck: DEFAULT_TIMEOUT_MS, ...(config.timeouts || {}) }
+  const ai = config.ai || {}
+  const resolve = typeof ai.resolve === 'function'
+    ? ai.resolve
+    : () => resolveProvider(ai)
 
   /** 这一次请求用哪个 provider；没有就抛 503，措辞点明缺哪一项。 */
   function provider() {
-    const resolved = resolveProvider(config.ai || {})
+    const resolved = resolve()
     if (!resolved.ok) {
       const err = new Error(resolved.reason)
       err.code = 'ai-missing'
@@ -94,7 +100,7 @@ export function createPipeline(config = {}) {
 
   /** 前端/宿主要知道的公开能力面（不含密钥）。 */
   function info() {
-    const resolved = resolveProvider(config.ai || {})
+    const resolved = resolve()
     return resolved.info
   }
 

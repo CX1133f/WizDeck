@@ -146,8 +146,16 @@ if (envelope) {
 async function bootFromServer(id: string) {
   try {
     const r = await openServerDeck(id)
-    const doc = parseDoc(JSON.stringify(r.doc))
-    if (!doc) throw new Error(t('这份课件读不出来'))
+    /* COMPACT 感知的入口，不是 parseDoc：生成器写进仓库的是 compact 文档
+       （只有 layout + role，没有元素坐标），parseDoc 只认完整文档 —— 用错它，
+       打开服务端课件会得到一份「页数对、每页都空」的稿子。和「粘贴 JSON」
+       同一条闸门，顺便把展开、量高、逐键重建都做了。 */
+    const parsed = parseDocInputReport(JSON.stringify(r.doc))
+    if (!parsed) throw new Error(t('这份课件读不出来'))
+    const doc = parsed.doc
+    if (parsed.report.dropped.length) {
+      console.info('[wizdeck] opened deck report', parsed.report)
+    }
     reportGuard(guardOpenedDoc(doc))
     setServerDeckId(r.deck.id, doc.docId)
     bootWith(doc)

@@ -52,6 +52,8 @@ const ratio = (a, b) => {
 /* ── 1. 单一事实源 ────────────────────────────────────────────────────── */
 console.log('\n— 单一事实源 —');
 const brandSrc = fs.readFileSync(path.join(SRC, 'brand.ts'), 'utf8');
+const stylesCss = fs.readFileSync(path.join(SRC, 'styles.css'), 'utf8');
+const modelSrc = fs.readFileSync(path.join(SRC, 'model.ts'), 'utf8');
 const brandModule = await import('file:///' + path.join(SRC, 'brand.ts').replace(/\\/g, '/'));
 
 check('brand.ts 存在且导出标记', typeof brandModule.BRAND_MARK === 'string' && brandModule.BRAND_MARK.length > 100);
@@ -135,7 +137,6 @@ check('starter deck 用品牌蓝做标签', starter.includes('BLUE_SOFT') && sta
 check('starter deck 用暖橙做高亮', starter.includes("const WARM = '#F2994A'"));
 check('starter deck 没有旧 coral 命名', !/\bPEACH\b/.test(starter));
 
-const modelSrc = fs.readFileSync(path.join(SRC, 'model.ts'), 'utf8');
 check('默认主题 accent = 品牌蓝', /accent:\s*BRAND\.accent,/.test(modelSrc));
 
 /* ── 3. 对比度（用 token 的实际取值算） ───────────────────────────────── */
@@ -219,6 +220,114 @@ if (splashMatch) {
 }
 check('闪屏文字是品牌蓝 + 暖橙', /\.bs-word b\{color:#F2994A/.test(indexHtml));
 
+
+
+
+/* ── 7. 与 TeacherWiz 的设计令牌逐值一致 ────────────────────────────────
+   一套产品两种蓝是最容易发生、也最难自查的漂移：课件里的蓝和宿主的蓝差一个
+   色阶，同屏就看得出来。这里把宿主的 tokens.css 抄成期望值钉住 —— 改任何一边
+   而另一边没跟，这一节就红。
+
+   期望值来自 TeacherWiz/frontend/src/styles/tokens.css（那份文件是宿主的唯一
+   事实源，不随本项目改动）。 */
+console.log('\n— 与 TeacherWiz 设计令牌一致 —');
+const TOKENS = {
+  '--ink': '#1E293B',
+  '--ink-2': '#5A6B82',
+  '--ink-3': '#93A2B6',
+  '--muted': '#64748B',
+  '--chrome': '#F1F5FB',
+  '--line': '#E2E9F1',
+  '--accent': '#2F80ED',
+  '--accent-ink': '#1c5bab',
+  '--accent-solid': '#2470cf',
+  '--accent-solid-hover': '#1c5bab',
+  '--accent-050': '#EAF2FD',
+  '--accent-100': '#DCEAFB',
+  '--accent-300': '#8AB4F0',
+  '--blue': '#4C8FF0',
+  '--warm': '#F2994A',
+  '--warm-deep': '#d97e30',
+  '--warm-050': '#FDF1E6',
+  '--success': '#27AE60',
+  '--danger': '#E05A64',
+};
+const tokenBlock = /:root, :root\[data-theme="light"\] \{([\s\S]*?)\n\}/.exec(stylesCss);
+check('styles.css 有亮色令牌块', !!tokenBlock);
+if (tokenBlock) {
+  const body = tokenBlock[1];
+  const valueOf = (token) => {
+    const at = body.indexOf(`${token}:`);
+    if (at < 0) return '(缺)';
+    return (body.slice(at + token.length + 1).split(';')[0] || '').trim();
+  };
+  for (const [token, want] of Object.entries(TOKENS)) {
+    const got = valueOf(token);
+    check(`${token} = ${want}`, got.toLowerCase() === want.toLowerCase(), got);
+  }
+}
+/* 暗色块不能漏掉新增的角色：漏一个，深色模式下那块就是透明的或继承错的。 */
+const darkBlock = /:root\[data-theme="dark"\] \{([\s\S]*?)\n\}/.exec(stylesCss);
+check('styles.css 有暗色令牌块', !!darkBlock);
+if (darkBlock) {
+  for (const token of ['--ink-3', '--accent-050', '--accent-100', '--accent-300', '--warm-deep', '--warm-050', '--success', '--danger', '--aurora', '--glass']) {
+    check(`暗色块也定义了 ${token}`, darkBlock[1].includes(`${token}:`));
+  }
+}
+check('页面底色 = 宿主 --bg-page', /--chrome:\s*#F1F5FB/i.test(stylesCss));
+check('起始屏用极光底（var(--aurora)）', /\.wd-start \{[^}]*background: var\(--aurora\)/.test(stylesCss));
+check('起始屏面板用玻璃底（var(--glass)）', /\.wd-start-form \{[^}]*background: var\(--glass\)/.test(stylesCss));
+check('旧深色工作室色已清零', !/#0B1220|#101A2C|#8CA0BD|#AEBDD2/i.test(stylesCss.replace(/\/\*[\s\S]*?\*\//g, '')));
+
+/* 字体：宿主 --font-sans 是中文族在前 */
+check('chrome 字体栈与宿主一致',
+  /font-family: 'Microsoft YaHei', 'PingFang SC', -apple-system/.test(stylesCss));
+check('文档默认字体栈与宿主一致', /export const FONT_STACK =\s*\n?\s*"'Microsoft YaHei', 'PingFang SC'/.test(modelSrc));
+
+/* 生成用的三套主题必须是宿主色板，而不是另起一套 */
+const THEME_EXPECT = {
+  brand: { background: '#FFFFFF', color: '#1E293B', accent: '#2F80ED', muted: '#5A6B82' },
+  aurora: { background: '#EAF2FD', color: '#1E293B', accent: '#1c5bab', muted: '#55657C' },
+  night: { background: '#16273E', color: '#EAF2FD', accent: '#8AB4F0', muted: '#A9BBD1' },
+};
+const themesSrc = fs.readFileSync(path.join(ROOT, 'server', 'core', 'build-deck.mjs'), 'utf8');
+const themeBlock = /export const THEMES = \{([\s\S]*?)\n\};/.exec(themesSrc);
+check('server 有三套主题预设', !!themeBlock);
+if (themeBlock) {
+  for (const [id, want] of Object.entries(THEME_EXPECT)) {
+    for (const [k, v] of Object.entries(want)) {
+      check(`主题 ${id}.${k} = ${v}`, new RegExp(`${id}: \{[^}]*${k}: '${v}'`).test(themeBlock[1]), themeBlock[1].slice(0, 200));
+    }
+  }
+  /* 三套里出现的颜色只能是品牌家族（蓝/橙/中性），出现紫色或米色就说明混进了旧预设 */
+  const hexes = [...themeBlock[1].matchAll(/'#([0-9A-Fa-f]{6})'/g)].map((m) => '#' + m[1].toUpperCase());
+  const allowed = new Set(['#FFFFFF', '#1E293B', '#2F80ED', '#5A6B82', '#EAF2FD', '#1C5BAB', '#55657C', '#16273E', '#8AB4F0', '#A9BBD1']);
+  check('主题里没有品牌之外的色相', hexes.every((h) => allowed.has(h)), hexes.filter((h) => !allowed.has(h)).join(', '));
+}
+
+/* 前端芯片的三块色板必须和 server 的预设同源，否则界面预览和落地结果对不上 */
+const genformSrc = fs.readFileSync(path.join(SRC, 'genform.ts'), 'utf8');
+check('前端三套主题 id 与 server 一致', /GEN_THEMES = \['brand', 'aurora', 'night'\]/.test(genformSrc));
+check('前端芯片第一块 = 主题底色', /brand: \['#FFFFFF', '#2F80ED', '#F2994A'\]/.test(genformSrc));
+check('前端芯片第二块 = 主题主色', /aurora: \['#EAF2FD', '#1c5bab', '#F2994A'\]/.test(genformSrc));
+check('前端芯片第三块 = 主题暖色', /night: \['#16273E', '#8AB4F0', '#F2994A'\]/.test(genformSrc));
+
+/* 新配对的对比度（宿主色板在课件底上的真实读数） */
+console.log('\n— 新配对的对比度 —');
+const tokenPairs = [
+  ['正文 #1E293B / 白底', '#1E293B', '#FFFFFF', 4.5],
+  ['正文 #1E293B / 极光浅蓝', '#1E293B', '#EAF2FD', 4.5],
+  ['次级 #5A6B82 / 白底', '#5A6B82', '#FFFFFF', 4.5],
+  ['次级 #55657C / 极光浅蓝', '#55657C', '#EAF2FD', 4.5],
+  ['浅底深蓝 #1c5bab / 极光浅蓝', '#1c5bab', '#EAF2FD', 4.5],
+  ['深底正文 #EAF2FD / 深夜底', '#EAF2FD', '#16273E', 4.5],
+  ['深底次级 #A9BBD1 / 深夜底', '#A9BBD1', '#16273E', 4.5],
+  ['深底亮蓝 #8AB4F0 / 深夜底', '#8AB4F0', '#16273E', 4.5],
+];
+for (const [name, fg, bg, min] of tokenPairs) {
+  const r = ratio(fg, bg);
+  check(`${name} ≥ ${min}:1`, r !== null && r >= min, r ? r.toFixed(2) + ':1' : 'n/a');
+}
 
 /* ── 汇总 ────────────────────────────────────────────────────────────── */
 console.log('\n' + '─'.repeat(60));

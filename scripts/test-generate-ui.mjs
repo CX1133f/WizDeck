@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /* ============================================================================
-   scripts/test-generate-ui.mjs — 真点一次「材料 → 大纲 → 课件」
+   scripts/test-generate-ui.mjs — 真点一次「材料 → 大纲 → 原生 PPT → 可编辑」
    ----------------------------------------------------------------------------
    test-generate.mjs 测的是接口：给什么、回什么。这一套测的是**人点下去的那
    一刻**：
 
      · 输入材料 → 点「生成大纲」→ 真的出现可编辑的大纲（页型、标题、要点都在）
-     · 改一页的标题 → 点「生成课件」→ 起始屏关掉、稿子进了编辑器
-     · 稿子里 two-col 是并排的两栏、table 是真表格元素（不是一张图）
+     · 改一页的标题 → 点「生成原生 PPT」→ 起始屏关掉、稿子进了编辑器
+     · 稿子已经是完整文档，two-col 是并排的两栏、table/图是真元素
+     · 编辑器 toast 说得出「原生 PPT 已生成」
      · 服务端真的多了一份课件（列表里能看见）
      · 上游额度用尽 → 界面给一句中文的「怎么办」，没有上游英文原文，按钮还能再按
      · 控制台没有报错
@@ -40,9 +41,8 @@ const MATERIAL = '第三季度复盘：交付周期从 6 周压到 4 周；次�
 const cleanups = []
 try {
   const ai = await startFakeAi()
-  const srv = await startServer({
-    env: { WIZDECK_AI_BASE_URL: ai.url, WIZDECK_AI_API_KEY: 'sk-ui-fixture', WIZDECK_AI_MODEL: 'mock-model' },
-  })
+  /* 故意不配 WIZDECK_AI_*：这一套从「网页里第一次配置模型」开始。 */
+  const srv = await startServer()
   cleanups.push(() => ai.stop(), () => srv.stop())
   console.log(`  后端 ${srv.url} · 假上游 ${ai.url}`)
 
@@ -55,6 +55,43 @@ try {
     const ready = await waitFor(cdp.evaluate, `!!document.querySelector('.wd-gen-go')`, 30_000)
     if (!ready) throw new Error('首屏没出来（.wd-gen-go 不存在）')
   }
+
+  /* ── 0. 网页里配置模型 ──────────────────────────────────────────────── */
+  console.log('\n— 未配置模型，从网页里配置 —')
+  await openStart()
+  const before = await cdp.evaluate(`(() => ({
+    warn: (document.querySelector('.wd-gen-ai.is-warn') || {}).textContent || '',
+    hasConfig: !!document.querySelector('.wd-gen-config'),
+    generateDisabled: !!document.querySelector('.wd-gen-go')?.disabled,
+  }))()`)
+  check('未配置时首屏给出警告和「配置模型」入口',
+    /还没有配置模型/.test(before.warn) && before.hasConfig && before.generateDisabled,
+    JSON.stringify(before))
+
+  await cdp.evaluate(`(() => { document.querySelector('.wd-gen-config').click(); return true })()`)
+  const cfgOpen = await waitFor(cdp.evaluate, `!!document.querySelector('.ed-aisettings')`, 10_000)
+  check('点「配置模型」打开网页配置框', cfgOpen)
+  await cdp.evaluate(`(() => {
+    const set = (sel, v) => { const el = document.querySelector(sel); if (el) el.value = v; };
+    set('.ai-base', ${JSON.stringify(ai.url)});
+    set('.ai-model', 'mock-model');
+    set('.ai-key', 'sk-ui-fixture');
+    document.querySelector('.ai-save').click();
+    return true;
+  })()`)
+  const configured = await waitFor(cdp.evaluate, `!document.querySelector('.ed-aisettings')
+    && /mock-model/.test((document.querySelector('.wd-gen-ai b') || {}).textContent || '')
+    && !document.querySelector('.wd-gen-go')?.disabled`, 20_000)
+  check('保存后表单刷新为已配置、生成按钮可用', configured)
+  const keyLeaked = await cdp.evaluate(`(() => {
+    const key = 'sk-ui-fixture';
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (String(k).includes(key) || String(localStorage.getItem(k)).includes(key)) return true;
+    }
+    return (document.documentElement.innerHTML || '').includes(key);
+  })()`)
+  check('密钥没有留在 localStorage / 页面 DOM 里', keyLeaked === false)
 
   /* ── 1. 材料 → 大纲 ─────────────────────────────────────────────────── */
   console.log('\n— 输入材料，点「生成大纲」—')
@@ -90,8 +127,8 @@ try {
   check('摘要回填进了编辑器', outline.summary.length > 40, outline.summary.slice(0, 40))
   check('关键结论列出来了', outline.keyPoints.length >= 1, JSON.stringify(outline.keyPoints))
 
-  /* ── 2. 改一页标题，再生成课件 ──────────────────────────────────────── */
-  console.log('\n— 改一页的标题，点「生成课件」—')
+  /* ── 2. 改一页标题，再生成原生 PPT ──────────────────────────────────── */
+  console.log('\n— 改一页的标题，点「生成原生 PPT」—')
   const edited = await cdp.evaluate(`(() => {
     const rows = [...document.querySelectorAll('.wd-outline-row')];
     const idx = rows.findIndex((r, i) => i > 0 && r.querySelector('.ol-kind').value === 'bullets');
@@ -102,10 +139,14 @@ try {
     return input.value;
   })()`)
   check('能直接改大纲里的标题', edited === '用户改过的标题', String(edited))
+  const buildLabel = await cdp.evaluate(`(document.querySelector('.wd-gen-build') || {}).textContent || ''`)
+  check('动作写的是「生成原生 PPT」', /原生\s*PPT/.test(buildLabel), buildLabel)
 
   await cdp.evaluate(`(() => { document.querySelector('.wd-gen-build').click(); return true })()`)
-  const built = await waitFor(cdp.evaluate, `!document.querySelector('.wd-start')`, 90_000)
-  check('点「生成课件」之后起始屏关掉了', built, '起始屏还在')
+  const built = await waitFor(cdp.evaluate, `!document.querySelector('.wd-start')`, 120_000)
+  check('点「生成原生 PPT」之后起始屏关掉了', built, '起始屏还在')
+  const toast = await cdp.evaluate(`(document.querySelector('.ed-toast') || {}).textContent || ''`)
+  check('编辑器确认生成了原生 PPT', /原生\s*PPT/.test(toast), toast)
   const stage2 = ai.calls.map((c) => c.user).join('\n')
   check('改过的标题真的进了第 2 阶段请求', stage2.includes('用户改过的标题'))
 
@@ -118,10 +159,12 @@ try {
       slides: slides.length,
       tables: els.filter((e) => e.type === 'table').length,
       charts: els.filter((e) => e.type === 'chart').length,
+      compact: d.compact === true,
       title: d.title,
     };
   })()`)
   check('稿子进了编辑器（window.wizdeck.doc 有页）', !!(doc && doc.slides > 0), JSON.stringify(doc))
+  check('编辑器拿到的是完整文档（已经过原生 PPT 回读）', !!(doc && doc.compact === false), JSON.stringify(doc))
   check('表格是真表格元素（不是图片）', !!(doc && doc.tables >= 1), JSON.stringify(doc))
   check('图表是真图表元素', !!(doc && doc.charts >= 1), JSON.stringify(doc))
 

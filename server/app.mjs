@@ -24,12 +24,14 @@ import { Router } from './http/router.mjs'
 import { readJson, readPptx } from './http/body.mjs'
 import { sendBytes, sendError, sendJson, sendMethodNotAllowed, sendNotFound } from './http/respond.mjs'
 import { createStatic } from './http/static.mjs'
+import { createAiSettings } from './core/ai-settings.mjs'
 import { createPipeline } from './core/pipeline.mjs'
 import { createNative } from './core/native.mjs'
 import { cleanupConvertBundle, loadConvert } from './core/pptx.mjs'
 import { FileDeckStore } from './core/store.mjs'
 import { registerGenerateRoutes } from './api/generate.mjs'
 import { registerConvertRoutes } from './api/convert.mjs'
+import { registerSettingsRoutes } from './api/settings.mjs'
 import { healthHandler } from './api/health.mjs'
 
 export const API_PREFIX = '/api/v1'
@@ -43,6 +45,9 @@ const BINARY_ROUTES = new Set([`${API_PREFIX}/imports/pptx`, `${API_PREFIX}/impo
 function bodyLimitFor(pathname, limits) {
   if (pathname.startsWith(`${API_PREFIX}/outlines`) || pathname.startsWith(`${API_PREFIX}/decks`)) {
     return Math.min(limits.jsonBytes, 16 * 1024 * 1024)
+  }
+  if (pathname.startsWith(`${API_PREFIX}/settings/`)) {
+    return Math.min(limits.jsonBytes, 64 * 1024)
   }
   if (pathname.startsWith(`${API_PREFIX}/exports/pptx-native`)) {
     return Math.min(limits.jsonBytes, 32 * 1024 * 1024)
@@ -80,8 +85,19 @@ export async function createApp(options = {}) {
   const store = options.store
     || (config.storeFactory ? await config.storeFactory(config) : await new FileDeckStore({ dir: config.decksDir }).init())
 
+  /* 模型配置可以在网页里改：这个对象同时是 pipeline 的解析器与 /settings/ai
+     的读写口。它必须在 pipeline 之前创建，且每次生成都问它一次（不缓存 provider）。 */
+  const aiSettings = await createAiSettings({
+    dataDir: config.dataDir,
+    env,
+    provider: config.ai.provider,
+    timeoutMs: config.ai.timeoutMs,
+    enabled: config.ai.webConfig,
+    log,
+  })
+
   const pipeline = createPipeline({
-    ai: { provider: config.ai.provider, timeoutMs: config.ai.timeoutMs },
+    ai: { resolve: () => aiSettings.resolve() },
     timeouts: { outline: Math.min(config.ai.timeoutMs, 180_000), deck: config.ai.timeoutMs },
   })
 
@@ -110,6 +126,7 @@ export async function createApp(options = {}) {
     store,
     pipeline,
     native,
+    aiSettings,
     log,
     startedAt,
     getConvert,
@@ -119,6 +136,7 @@ export async function createApp(options = {}) {
   const router = new Router()
   registerGenerateRoutes(router, ctx, API_PREFIX)
   registerConvertRoutes(router, ctx, API_PREFIX)
+  registerSettingsRoutes(router, ctx, API_PREFIX)
   router.get(`${API_PREFIX}/health`, healthHandler(ctx))
   /* 运维习惯的短地址：不必先知道 API 前缀。 */
   router.get('/health', healthHandler(ctx))
@@ -287,7 +305,7 @@ export async function createApp(options = {}) {
     await fsCleanup(config.tmpDir)
   }
 
-  return { config, store, pipeline, native, router, handler: handle, listen, close, getConvert }
+  return { config, store, pipeline, native, aiSettings, router, handler: handle, listen, close, getConvert }
 }
 
 async function fsCleanup(dir) {

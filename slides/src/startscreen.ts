@@ -15,6 +15,7 @@ import { t } from './i18n.ts'
 import { brandMarkSvg } from './brand.ts'
 import { getRecovery, putRecovery, type Snapshot } from './autosave.ts'
 import { listDecks, deleteDeck, serverStatus, type DeckSummary } from './api.ts'
+import { openAiSettingsDialog } from './aisettings.ts'
 import { createWizard, type WizardApplyMeta } from './genwizard.ts'
 import type { WizDeckDoc } from './model.ts'
 
@@ -107,6 +108,10 @@ export async function showStartScreen(api: StartScreenApi): Promise<void> {
           const ok = api.apply(doc, m)
           if (ok) el.remove()
           return ok
+        },
+        configureAi: async () => {
+          const saved = await openAiSettingsDialog()
+          return saved ? serverStatus(true) : null
         },
       },
       status,

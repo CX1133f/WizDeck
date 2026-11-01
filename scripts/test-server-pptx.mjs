@@ -41,7 +41,7 @@ const DOC = {
     id: 's1',
     name: '第一页',
     background: '#FFFFFF',
-    transition: 'none',
+    transition: 'fade',
     notes: '这一页用于往返验收。',
     elements: [
       {
@@ -114,6 +114,9 @@ try {
   check('slide 引用了图表部件', /<c:chart[^>]*r:id=/.test(slideXml) || names.some((n) => /slide1\.xml\.rels$/.test(n)), slideXml.slice(0, 200))
   check('导出的 pptx 含真文本框（a:t）', slideXml.includes('<a:t>'))
   check('形状（a:prstGeom）也写出来了', /<a:prstGeom/.test(slideXml))
+  check('导出的 pptx 写了翻页切换（p:transition / p:fade）',
+    /<p:transition[^>]*>/.test(slideXml) && /<p:fade\/>/.test(slideXml),
+    (slideXml.match(/<p:transition[\s\S]{0,80}/) || ['无'])[0])
 
   /* ── 2. 导入回去 ───────────────────────────────────────────────────── */
   console.log('\n— 再导入（.pptx → 文档）—')
@@ -128,6 +131,7 @@ try {
   const slides = doc.slides || []
   check('拿到文档（format 正确）', doc.format === 'wizdeck/slides', String(doc.format))
   check('往返页数一致', slides.length === DOC.slides.length, `${slides.length} vs ${DOC.slides.length}`)
+  check('往返保住了翻页切换', slides[0] && slides[0].transition === 'fade', slides[0] && slides[0].transition)
   const els = slides[0] ? slides[0].elements : []
   const counts = els.reduce((acc, e) => { acc[e.type] = (acc[e.type] || 0) + 1; return acc }, {})
   console.log('  元素类型: ' + JSON.stringify(counts))

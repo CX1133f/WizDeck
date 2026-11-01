@@ -331,8 +331,19 @@ export function chartExport(
 
   if (isPie) {
     const s = series[0]
-    const items = (Array.isArray(s.data) ? s.data : []).map(dict)
-    const names = items.map((it, i) => str(it.name) ?? String(i + 1))
+    /* Two shapes are legal here, and both round-trip through PowerPoint:
+         · [{name, value}, …] — the compact authoring shape
+         · [52, 30, 18] with names in option.xAxis.data — what the PPTX
+           importer emits (slide 10 of the generator fixture).
+       Reading only `.value` turned the second shape into three zeros on the
+       next export. Keep the name when the item carries one; otherwise take
+       the category axis label at the same index. */
+    const items = (Array.isArray(s.data) ? s.data : []).map((d, i) => {
+      if (Array.isArray(d)) return { name: str(d[0]), value: d[1], fallback: labels[i] }
+      const o = dict(d)
+      return { name: str(o.name), value: typeof d === 'object' && d !== null ? o.value : d, fallback: labels[i] }
+    })
+    const names = items.map((it, i) => it.name ?? it.fallback ?? String(i + 1))
     const values = items.map((it) => num(it.value))
     const ser = x('c:ser', undefined, [
       x('c:idx', { val: 0 }),

@@ -4,9 +4,11 @@
    路由（都在 /api/v1 之下）：
 
      POST   /outlines        材料/主题 → 摘要 + 可编辑大纲
-     POST   /decks           大纲 → compact 课件（落库，返回 id）
+     POST   /decks/native    大纲 → 原生 .pptx → 完整可编辑文档（首屏默认）
+     POST   /decks           大纲 → compact 课件（给自接渲染器的宿主）
      GET    /decks           我的课件（列表，不含 doc）
      GET    /decks/:id      一份课件（含 doc）
+     GET    /decks/:id/pptx  按当前内容下载原生 .pptx
      PUT    /decks/:id       保存编辑（doc / title）
      DELETE /decks/:id
 
@@ -16,6 +18,9 @@
    ========================================================================== */
 import { AppError } from '../core/errors.mjs'
 import { normalizeMaterial } from '../core/material.mjs'
+import { safeBase } from '../core/native.mjs'
+import { exportPptx } from '../core/pptx.mjs'
+import { nativeReportWarnings, renderNativeDeck } from '../core/native-deck.mjs'
 import { summarizeDeck } from '../core/store.mjs'
 
 const asString = (v, max = 0) => {
@@ -43,6 +48,24 @@ function readOutlineInput(body, config) {
     language: asString(body.language, 60).trim(),
     brief: asString(body.brief, 1500).trim(),
     materialMeta: { chars: material.chars, truncated: material.truncated, thin: material.thin, title: material.title },
+  }
+}
+
+/** 大纲 → 课件的公共校验；两条路线（compact / native）都用它。 */
+function readDeckInput(body, config) {
+  const outline = Array.isArray(body.outline) ? body.outline : []
+  if (!outline.length) throw new AppError(400, 'no-outline', '先把大纲定下来再生成课件')
+  if (outline.length > config.limits.deckPages) {
+    throw new AppError(400, 'too-many-pages', `一份课件最多 ${config.limits.deckPages} 页`)
+  }
+  return {
+    outline,
+    topic: asString(body.topic, 500),
+    title: asString(body.title, 200),
+    summary: asString(body.summary, 2000),
+    keyPoints: Array.isArray(body.keyPoints) ? body.keyPoints.slice(0, 8) : [],
+    theme: asString(body.theme, 40),
+    size: body.size && typeof body.size === 'object' ? body.size : undefined,
   }
 }
 
@@ -100,31 +123,27 @@ export function registerGenerateRoutes(router, ctx, prefix) {
       return { ok: true, id: deck.id, deck: summarizeDeck(deck), doc: deck.doc, slides: deck.slides, title: deck.title }
     }
 
-    const outline = Array.isArray(body.outline) ? body.outline : []
-    if (!outline.length) throw new AppError(400, 'no-outline', '先把大纲定下来再生成课件')
-    if (outline.length > config.limits.deckPages) {
-      throw new AppError(400, 'too-many-pages', `一份课件最多 ${config.limits.deckPages} 页`)
-    }
+    const input = readDeckInput(body, config)
     const t0 = Date.now()
     const built = await pipeline.deck({
-      outline,
-      topic: asString(body.topic, 500),
-      title: asString(body.title, 200),
-      summary: asString(body.summary, 2000),
-      theme: asString(body.theme, 40),
-      size: body.size && typeof body.size === 'object' ? body.size : undefined,
+      outline: input.outline,
+      topic: input.topic,
+      title: input.title,
+      summary: input.summary,
+      theme: input.theme,
+      size: input.size,
     })
     const deck = await store.create({
-      title: built.doc.title || asString(body.title, 200) || '未命名演示',
+      title: built.doc.title || input.title || '未命名演示',
       doc: built.doc,
-      theme: built.theme || asString(body.theme, 40),
+      theme: built.theme || input.theme,
       model: built.model,
       warnings: built.warnings,
       source: {
-        topic: asString(body.topic, 500),
-        summary: asString(body.summary, 2000),
-        keyPoints: Array.isArray(body.keyPoints) ? body.keyPoints.slice(0, 8) : [],
-        outline,
+        topic: input.topic,
+        summary: input.summary,
+        keyPoints: input.keyPoints,
+        outline: input.outline,
       },
     })
     log(`deck ${deck.id} ${deck.slides} 页 / ${Date.now() - t0} ms`)
@@ -141,11 +160,92 @@ export function registerGenerateRoutes(router, ctx, prefix) {
     }
   })
 
+  /* 大纲 → **原生 .pptx** → 可编辑文档。
+     这是前端首屏默认走的那条路：先把稿子写成真正的 PowerPoint，再读回来交给
+     编辑器。返回的 doc 已经是完整文档（带坐标），不是 compact；表格、图表在
+     .pptx 里和编辑器里都是原生对象。 */
+  router.post(`${prefix}/decks/native`, async ({ body }) => {
+    const input = readDeckInput(body, config)
+    const t0 = Date.now()
+    const built = await pipeline.deck({
+      outline: input.outline,
+      topic: input.topic,
+      title: input.title,
+      summary: input.summary,
+      theme: input.theme,
+      size: input.size,
+    })
+    const convert = await ctx.getConvert()
+    const native = await renderNativeDeck(convert, built.doc, {
+      title: built.doc.title || input.title,
+    })
+    const warnings = [...built.warnings, ...nativeReportWarnings(native)]
+    const deck = await store.create({
+      title: native.doc.title || built.doc.title || input.title || '未命名演示',
+      doc: native.doc,
+      theme: built.theme || input.theme,
+      model: built.model,
+      warnings,
+      source: {
+        topic: input.topic,
+        summary: input.summary,
+        keyPoints: input.keyPoints,
+        outline: input.outline,
+      },
+    })
+    log(`native deck ${deck.id} ${deck.slides} 页 · ${(native.bytes.length / 1024).toFixed(1)} KB / ${Date.now() - t0} ms`)
+    return {
+      ok: true,
+      id: deck.id,
+      deck: summarizeDeck(deck),
+      doc: native.doc,
+      slides: native.slides,
+      title: deck.title,
+      model: built.model,
+      warnings,
+      native: {
+        generated: true,
+        editable: true,
+        slides: native.slides,
+        bytes: native.bytes.length,
+        width: native.doc.size && native.doc.size.width,
+        height: native.doc.size && native.doc.size.height,
+        download: `${prefix}/decks/${deck.id}/pptx`,
+        export: native.exportReport && native.exportReport.counts,
+        import: native.importReport && native.importReport.counts,
+      },
+      ms: Date.now() - t0,
+    }
+  })
+
   router.get(`${prefix}/decks`, async ({ query }) => {
     const limit = Math.max(1, Math.min(200, Number(query.get('limit')) || 50))
     const offset = Math.max(0, Number(query.get('offset')) || 0)
     const r = await store.list({ limit, offset })
     return { ok: true, items: r.items, total: r.total, limit, offset }
+  })
+
+  /* 下载服务端保存的这份课件（按当前编辑内容现场导出，始终是原生对象）。 */
+  router.get(`${prefix}/decks/:id/pptx`, async ({ params }) => {
+    const deck = await store.get(params.id)
+    if (!deck) throw new AppError(404, 'deck-not-found', '没有这份课件')
+    const convert = await ctx.getConvert()
+    let result
+    try {
+      result = await exportPptx(convert, JSON.stringify(deck.doc))
+    } catch (e) {
+      if (e instanceof AppError) throw e
+      throw new AppError(422, 'pptx-export-failed', (e && e.message ? e.message : String(e)).slice(0, 400))
+    }
+    const bytes = Buffer.from(result.bytes)
+    return {
+      bytes,
+      contentType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      fileName: `${safeBase(deck.title || 'wizdeck')}.pptx`,
+      headers: {
+        'X-WizDeck-Slides': String((result.stats && result.stats.slides) || deck.slides || 0),
+      },
+    }
   })
 
   router.get(`${prefix}/decks/:id`, async ({ params }) => {

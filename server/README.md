@@ -1,8 +1,8 @@
 # server/ — WizDeck 后端
 
-前后端一体的演示引擎的服务端：**输入材料 → 自动总结 → 可编辑大纲 → 生成课件
-→ 原生编辑 → 导出原生 PPTX**。前端在 `slides/`，编译成普通静态站点（`slides/dist-web`），
-由这台服务托管；不再有「本地桥」。
+前后端一体的演示引擎的服务端：**输入材料 → 自动总结 → 可编辑大纲 → 生成原生
+`.pptx` → 回读成可编辑稿 → 再导出原生 PPTX**。前端在 `slides/`，编译成普通静态
+站点（`slides/dist-web`），由这台服务托管；不再有「本地桥」。
 
 一句话的设计目标：**核心是纯模块，HTTP 只是薄薄一层**。所以它既能独立跑，
 也能直接挂进 TeacherWiz 的现有后端，而不是在旁边再起一个孤岛。
@@ -59,17 +59,19 @@ expressApp.use('/wizdeck', wizdeck.handler)
 ```js
 import { createPipeline } from 'wizdeck/server/core/pipeline.mjs'
 import { FileDeckStore } from 'wizdeck/server/core/store.mjs'
-import { loadConvert, importPptx, exportPptx } from 'wizdeck/server/core/pptx.mjs'
+import { loadConvert } from 'wizdeck/server/core/pptx.mjs'
+import { renderNativeDeck } from 'wizdeck/server/core/native-deck.mjs'
 
 const pipeline = createPipeline({
   ai: { provider: teacherwizModelGateway }, // { complete(messages, opts) }
 })
 
 const outline = await pipeline.outline({ material, pages: 9, audience: '家长' })
-const { doc, warnings } = await pipeline.deck({ outline: outline.outline, size: { width: 1280, height: 720 } })
+const built = await pipeline.deck({ outline: outline.outline, size: { width: 1280, height: 720 } })
 
 const convert = await loadConvert({ root: '/path/to/wizdeck', tmpDir: '/tmp/wizdeck' })
-const { bytes } = await exportPptx(convert, JSON.stringify(doc))
+/* compact → 原生 .pptx → 可编辑完整文档 */
+const { doc, bytes } = await renderNativeDeck(convert, built.doc)
 ```
 
 `provider` 只需要一个方法：
@@ -106,11 +108,14 @@ server/
   api/                 HTTP 适配层（只做校验与响应形状）
     health.mjs         能力面（前端据此决定显示什么）
     generate.mjs       两阶段生成 + 课件 CRUD
+    settings.mjs       网页模型配置（GET / PUT / DELETE / test）
     convert.mjs        导入导出（pptx / 高保真 / 单文件）
   core/                业务（框架无关，可被直接 import）
-    pipeline.mjs       大纲 → 课件
+    pipeline.mjs       大纲 → 课件；provider 每次生成时重新解析
     summarize.mjs      材料 → 摘要 + 页级大纲（含词表裁剪）
     build-deck.mjs     大纲/模型输出 → compact 课件（版式、画框、降级）
+    native-deck.mjs    compact → 展开 → 原生 .pptx → 回读成可编辑完整文档
+    ai-settings.mjs    网页配置：运行时解析 + data/ai-settings.json（0600）
     ai.mjs             OpenAI 兼容客户端（唯一持有密钥的地方）
     material.mjs       输入材料归一
     pptx.mjs           零依赖 PPTX 读写（esbuild 打包 convert/src）
@@ -131,10 +136,16 @@ server/
 | 方法 | 路径 | 作用 |
 |---|---|---|
 | GET | `/health` | 能力面：模型、Python、转换器、仓库、上限；**不含密钥** |
+| GET | `/settings/ai` | 当前模型配置；只回 `baseUrl/model/keySet/source`，**不回密钥** |
+| PUT | `/settings/ai` | 保存网页模型配置（`apiKey` 留空 = 沿用旧密钥） |
+| DELETE | `/settings/ai` | 清除网页配置，回落到环境变量 / 未配置 |
+| POST | `/settings/ai/test` | 用草稿值测试上游连通性 |
 | POST | `/outlines` | 材料/主题 → 摘要 + 可编辑大纲（第 1 阶段） |
-| POST | `/decks` | 大纲 → 课件并入仓；或直接存一份 `doc`（不经模型） |
+| POST | `/decks` | 大纲 → **compact** 课件并入库；或直接存一份 `doc`（不经模型） |
+| POST | `/decks/native` | 大纲 → 原生 `.pptx` → **完整可编辑文档**并入库（首屏默认） |
 | GET | `/decks` | 课件列表（`limit` / `offset`，不含 doc） |
 | GET | `/decks/:id` | 一份课件（含 doc） |
+| GET | `/decks/:id/pptx` | 按当前内容导出这份课件的原生 `.pptx` |
 | PUT | `/decks/:id` | 保存编辑（`doc` / `title`），版本号 +1 |
 | DELETE | `/decks/:id` | 删除 |
 | POST | `/imports/pptx` | `.pptx` → 可编辑文档（零依赖） |
@@ -142,6 +153,24 @@ server/
 | POST | `/exports/pptx-native` | 合同 SVG → `.pptx`（原生公式，需 Python） |
 | POST | `/exports/html` | 文档 → 单文件 `.wizdeck.html` |
 | POST | `/imports/pptx-svg` | `.pptx` → 每页 SVG（反编译，需 Python） |
+
+### 模型配置：`GET/PUT/DELETE /settings/ai`
+
+```jsonc
+// PUT 请求；apiKey 留空表示沿用已保存的密钥
+{ "baseUrl": "https://api.deepseek.com/v1", "model": "deepseek-chat", "apiKey": "sk-…" }
+
+// 响应（任何情况下都不含 apiKey）
+{ "ok": true, "settings": {
+  "configured": true, "source": "web", "baseUrl": "https://api.deepseek.com/v1",
+  "model": "deepseek-chat", "keySet": true, "updatedAt": "…",
+  "canConfigure": true, "lockedReason": "", "reason": ""
+} }
+```
+
+`source` 是 `host | web | env | none`。`POST /settings/ai/test` 接收同样的字段，
+用草稿值调一次上游；它也不回密钥。写操作要求同源（或 `WIZDECK_CORS_ORIGINS`
+白名单），避免跨站页面改掉模型配置。
 
 ### 第 1 阶段：`POST /outlines`
 
@@ -171,16 +200,44 @@ server/
 chart · quote · closing`。不在词表里的会被改成 `bullets` 并记 warning；没标题的
 页整页丢掉；缺封面/结尾由服务端补并说明。
 
-### 第 2 阶段：`POST /decks`
+### 第 2 阶段：`POST /decks/native`（默认）
+
+请求体与 compact 路线相同：
 
 ```jsonc
 { "outline": [...], "title": "…", "summary": "…", "topic": "…",
-  "theme": "ink|dusk|paper|", "size": { "width": 1280, "height": 720 } }
+  "theme": "brand|aurora|night|", "size": { "width": 1280, "height": 720 } }
 ```
 
-返回 `{ id, deck, doc, slides, title, model, warnings }`。`doc` 是 **compact 文档**
-（`"compact": true`，只有 `layout` + `role`，没有坐标）——前端要把它交给自己的
-不可信输入闸门（`compactload.ts`）再进编辑器，和「粘贴 JSON」同一条路。
+服务端用 `expandDoc` 把 compact 稿件展开、`exportPptx` 写成原生 `.pptx`、再用
+`importPptx` 读回来。返回的 `doc` 是**完整文档**（带坐标、完整元素字段），表格与
+图表仍是 `TableElement` / `ChartElement`：
+
+```jsonc
+{
+  "ok": true, "id": "dk_…", "deck": { "slides": 9 },
+  "doc": { "format": "wizdeck/slides", "slides": [ /* … */ ] },
+  "slides": 9, "title": "…", "model": "…",
+  "warnings": [],
+  "native": {
+    "generated": true, "editable": true, "slides": 9, "bytes": 32003,
+    "width": 1280, "height": 720,
+    "download": "/api/v1/decks/dk_…/pptx",
+    "export": { "carried": 0, "approximated": 0, "dropped": 2 },
+    "import": { "carried": 0, "approximated": 0, "dropped": 0 }
+  }
+}
+```
+
+`export` / `import` 是转换报告的计数；`table-radius-dropped` 这类纯外观项不会进入
+用户可见的 `warnings`。转换器不可用时返回 `503 converter-missing`，不会退回
+「假装生成成功」。
+
+### compact 路线：`POST /decks`
+
+同一条生成链，但不写 `.pptx`；返回的 `doc` 是 **compact 文档**（`"compact": true`，
+只有 `layout` + `role`，没有坐标）。给想自己接渲染器 / 自己写文件的宿主用。前端
+默认不走这条。
 
 直接存一份现成文档（不经模型）：
 
@@ -206,18 +263,20 @@ chart · quote · closing`。不在词表里的会被改成 `bullets` 并记 war
 
 ## 4. 配置
 
-全部走环境变量（容器/K8s 友好）：
+**模型**可以在网页里配置，也可以用部署环境变量；其余服务参数走环境变量
+（容器/K8s 友好）：
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `WIZDECK_HOST` / `WIZDECK_PORT` | `127.0.0.1` / `4177` | 监听地址；`0` 表示由系统分配 |
-| `WIZDECK_DATA_DIR` | `<repo>/data` | 课件仓库与临时目录的根 |
+| `WIZDECK_DATA_DIR` | `<repo>/data` | 课件仓库、网页模型配置与临时目录的根 |
 | `WIZDECK_STATIC_DIR` | `<repo>/slides/dist-web` | 前端产物 |
 | `WIZDECK_SHELL` | `…/dist-single/WizDeck.wizdeck.html` | 单文件外壳（`/shell` 与 `/exports/html`） |
 | `WIZDECK_AI_BASE_URL` | — | OpenAI 兼容地址（例：`https://api.openai.com/v1`） |
-| `WIZDECK_AI_API_KEY` | — | 密钥；**只在这里** |
+| `WIZDECK_AI_API_KEY` | — | 密钥；网页配置保存后也会写到 `data/ai-settings.json` |
 | `WIZDECK_AI_MODEL` | — | 模型名 |
 | `WIZDECK_AI_TIMEOUT_MS` | `300000` | 单次模型调用超时 |
+| `WIZDECK_AI_WEB_CONFIG` | 开 | 设 `0` 关闭网页配置，只认环境变量 |
 | `WIZDECK_PYTHON` | — | 高保真路线用的解释器（要有 `python-pptx`） |
 | `WIZDECK_API_TOKEN` | 空 | 设了就要求 `Authorization: Bearer …`（或 `X-WizDeck-Token`、cookie `wizdeck_token`） |
 | `WIZDECK_CORS_ORIGINS` | 空 | 逗号分隔的白名单；空 = 不发 CORS（同源部署） |
@@ -225,6 +284,18 @@ chart · quote · closing`。不在词表里的会被改成 `bullets` 并记 war
 | `WIZDECK_MAX_PPTX_MB` | `256` | `.pptx` 上传上限 |
 | `WIZDECK_MATERIAL_CHARS` | `40000` | 一次能喂进去的材料字数（超了截断并说明） |
 | `WIZDECK_QUIET` | 空 | `1` = 不打每请求一行日志（错误日志仍然打） |
+
+模型配置的优先级：
+
+```
+宿主注入的 provider  >  网页保存的配置  >  环境变量
+```
+
+网页配置写在 `WIZDECK_DATA_DIR/ai-settings.json`，按 `0600` 创建（Windows 上尽力
+而为）。`GET /settings/ai` 只回 `baseUrl/model/keySet/source`，**永远不会回
+apiKey**；页面也不把密钥写进 localStorage。把 `data/` 当成机密目录：不要提交、
+不要随课件一起分享。部署在公网时请同时设置 `WIZDECK_API_TOKEN`，否则任何能访问
+这个端口的人都能改模型配置。
 
 **默认只监听 127.0.0.1**。没有任何内建鉴权时把它暴露到公网，等于把「谁都能用你的
 模型额度」送出去。

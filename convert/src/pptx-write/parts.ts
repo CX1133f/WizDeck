@@ -510,8 +510,20 @@ export interface SlidePartOpts {
   /** a ready p:bg node (background is per-slide in wizdeck); emitted before the
    *  spTree — p:bg is a sibling of p:spTree under p:cSld, not a shape */
   bg?: XNode
+  /** fade / slide / zoom — written as p:transition so the exported deck keeps
+   *  the motion the editor showed. Morph has no OOXML form here and is not
+   *  passed (the integrator reports it as dropped). */
+  transition?: string
   /** hidden interactive-state slides exported for link targets */
   hidden?: boolean
+}
+
+/** The slide-advance effect. CT_Slide puts p:transition after p:clrMapOvr. */
+function transitionNode(kind?: string): XNode | null {
+  if (kind === 'fade') return x('p:transition', { spd: 'med' }, [x('p:fade')])
+  if (kind === 'slide') return x('p:transition', { spd: 'med' }, [x('p:push', { dir: 'l' })])
+  if (kind === 'zoom') return x('p:transition', { spd: 'med' }, [x('p:zoom')])
+  return null
 }
 
 /**
@@ -526,6 +538,7 @@ export function slidePart(
   relEntries: RelEntry[],
   opts: SlidePartOpts = {},
 ): { xml: string; rels: string } {
+  const transition = transitionNode(opts.transition)
   const xml = serialize(
     x('p:sld', { ...PML_XMLNS, ...(opts.hidden ? { show: 0 } : {}) }, [
       x('p:cSld', undefined, [
@@ -533,6 +546,7 @@ export function slidePart(
         spTree(spTreeChildren),
       ]),
       x('p:clrMapOvr', undefined, [x('a:masterClrMapping')]),
+      ...(transition ? [transition] : []),
     ]),
   )
   return { xml, rels: relsPart(relEntries) }

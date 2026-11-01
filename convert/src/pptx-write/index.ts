@@ -514,9 +514,11 @@ export async function exportPptx(doc: ExportDoc, opts: ExportOpts = {}): Promise
       }
     }
 
-    // Slide-level features with no mapping, #88's codes: Morph is a PowerPoint
-    // EXTENSION (mc:AlternateContent + p14) this writer does not emit, and
-    // hover focus/reveal has no OOXML equivalent at all.
+    // Slide-level features with no mapping. Morph is a PowerPoint EXTENSION
+    // (mc:AlternateContent + p14) this writer does not emit; hover focus/reveal
+    // has no OOXML equivalent at all. fade/slide/zoom DO have one and are
+    // written by slidePart — the exported deck keeps the motion the editor
+    // showed instead of hard-cutting every page.
     if (slide.transition === 'morph') {
       report.add('dropped', 'morph-not-exported', where,
         'morph transition dropped (PowerPoint Morph is an extension this writer does not emit); slides cut instead')
@@ -540,6 +542,7 @@ export async function exportPptx(doc: ExportDoc, opts: ExportOpts = {}): Promise
 
     const part = slidePart(children, rels, {
       bg: bgNode(slide.background, doc.theme.background, report, where),
+      transition: slide.transition,
       ...(slide.hidden || slide.stateOf ? { hidden: true } : {}),
     })
     slideXml.push(part.xml)

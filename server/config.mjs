@@ -11,8 +11,10 @@
      WIZDECK_DATA_DIR                     课件仓库目录（默认 <repo>/data）
      WIZDECK_STATIC_DIR                   SPA 产物目录（默认 <repo>/slides/dist-web）
      WIZDECK_SHELL                       单文件外壳路径（默认 dist-single/…）
-     WIZDECK_AI_BASE_URL/_API_KEY/_MODEL  模型上游（OpenAI 兼容）
+     WIZDECK_AI_BASE_URL/_API_KEY/_MODEL  模型上游（OpenAI 兼容）的部署默认值
      WIZDECK_AI_TIMEOUT_MS                单次模型调用的超时
+     WIZDECK_AI_WEB_CONFIG                0 = 关闭网页模型配置（默认开）
+                                          网页保存的值在 dataDir/ai-settings.json
      WIZDECK_PYTHON                       高保真路线要用的解释器
      WIZDECK_API_TOKEN                    设了它就要求 Bearer 令牌（API 网关/多租户）
      WIZDECK_CORS_ORIGINS                 逗号分隔的允许来源（默认同源，不开发 CORS）
@@ -83,6 +85,9 @@ export function loadConfig(env = process.env, opts = {}) {
     ai: {
       timeoutMs: num(env.WIZDECK_AI_TIMEOUT_MS, 300_000),
       provider: overrides.aiProvider || null,
+      /* 网页配置默认开启；部署方可以用 WIZDECK_AI_WEB_CONFIG=0 关掉，只留环境变量。 */
+      webConfig: String(env.WIZDECK_AI_WEB_CONFIG || '') !== '0',
+      settingsFile: path.join(dataDir, 'ai-settings.json'),
     },
     limits: {
       jsonBytes: Math.floor(num(env.WIZDECK_MAX_JSON_MB, 96) * 1024 * 1024),

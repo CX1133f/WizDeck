@@ -49,12 +49,33 @@ export const LAYOUTS = [
  */
 export const KINDS = ['cover', 'section', 'bullets', 'two-col', 'cards', 'stats', 'table', 'chart', 'quote', 'closing'];
 
-/** 三套主题预设：落到 doc.theme 的 background/color/accent 三个槽。 */
+/**
+ * 三套主题预设：落到 doc.theme 的 background/color/accent 三个槽。
+ *
+ * **它们是 TeacherWiz 的色板，不是另起一套。** 课件最终要挂在 TeacherWiz 里给
+ * 学生看，如果一份稿子的蓝和壳子的蓝不是一个蓝，同屏就能看出是两个产品。
+ * 三个值直接取自宿主的 tokens.css：
+ *
+ *   brand   白底 —— --surface 白 + --brand-500 主蓝 + --warm-500 暖橙
+ *   aurora  --brand-050 #EAF2FD 浅蓝底 + --brand-700 深蓝（浅底上要够对比）
+ *   night   --navy #16273E 深底 + --brand-300 亮蓝（深底上主蓝会糊）
+ *
+ * muted 是次级文字色：aurora 上用比 --text-2 再深一档的 #55657C，因为
+ * #5A6B82 压在 #EAF2FD 上只有 4.4:1，差一点点到 AA。
+ *
+ * surface 是封面 / 章节 / 结尾的「深色面」：三套主题的内容页本来全是浅底，
+ * 一份稿子从头白到尾就是用户说的「单调」。这三页改用深色面、正文由
+ * resurfaceLayout() 重新取墨，翻开时有明暗节奏；night 的内容页本来就是深底，
+ * surface 与 background 同值，不额外变化。
+ */
 export const THEMES = {
-  ink: { background: '#0A111E', color: '#F3F7FD', accent: '#5B8CFF', muted: '#9CAAC2' },
-  dusk: { background: '#150F24', color: '#F8F3FF', accent: '#F0A35E', muted: '#B2A6CB' },
-  paper: { background: '#F7F2E8', color: '#1C2330', accent: '#C4472F', muted: '#697183' },
+  brand: { background: '#FFFFFF', color: '#1E293B', accent: '#2F80ED', muted: '#5A6B82', surface: '#16273E' },
+  aurora: { background: '#EAF2FD', color: '#1E293B', accent: '#1c5bab', muted: '#55657C', surface: '#1c5bab' },
+  night: { background: '#16273E', color: '#EAF2FD', accent: '#8AB4F0', muted: '#A9BBD1', surface: '#16273E' },
 };
+
+/** 用深色面而不是内容页底色的三种页面：它们负责把一份稿子分段。 */
+const SURFACE_KINDS = new Set(['cover', 'section', 'closing']);
 
 /** 数据页画框的设计网格；实际画框按 doc.size 等比缩放。 */
 const GRID = { w: 1600, h: 900 };
@@ -544,7 +565,10 @@ export function sanitizeDeck(raw, { pages, theme, size, topic }) {
       continue;
     }
     if (!out) continue;
-    if (preset) out.background = preset.background;
+    /* 封面 / 章节 / 结尾落在深色面上，其余页落主题底色。原来这里把主题底
+       一律盖到每一页，连 section 版式自带的深底也刷成白色 —— 一份稿子从
+       头白到尾，章节页的白色标题还要靠 resurfaceLayout 再救一次。 */
+    if (preset) out.background = SURFACE_KINDS.has(kind) ? preset.surface : preset.background;
     const notes = clip(slide.notes, 2000);
     if (notes) out.notes = notes;
     slides.push(out);

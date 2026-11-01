@@ -179,6 +179,58 @@ try {
   check('打开的是那份稿子（标题与页数对得上）', openedInfo.slides === 1 && openedInfo.title === '从后端打开的课件', JSON.stringify(openedInfo))
   check('打开课件时不再弹首屏', openedInfo.startScreen === false, JSON.stringify(openedInfo))
 
+  /* 2b) COMPACT 课件：生成器落库的就是这种形状（只有 layout + role）。
+         用 parseDoc 而不是 compact 感知的入口去打开它，会得到一份「页数对、
+         每页都空」的稿子 —— 界面看起来像没生成成功，实际是读错了形状。 */
+  console.log('\n— 按 id 打开 compact（生成器写的形状）—')
+  const compact = await fetch(`${srv.url}/api/v1/decks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      doc: {
+        format: 'wizdeck/slides',
+        version: 1,
+        compact: true,
+        title: '紧凑稿',
+        size: { width: 1280, height: 720 },
+        slides: [
+          {
+            layout: 'layout-title',
+            elements: [
+              { type: 'text', role: 'title', md: '紧凑稿标题' },
+              { type: 'text', role: 'subtitle', md: '副标题也在' },
+            ],
+          },
+          {
+            layout: 'layout-title-content',
+            elements: [
+              { type: 'text', role: 'title', md: '第二页' },
+              { type: 'text', role: 'body', md: '- 一条\n- 两条' },
+            ],
+          },
+        ],
+      },
+    }),
+  }).then((r) => r.json())
+  check('compact 文档能直接存进仓库', compact.ok === true && /^dk_/.test(compact.id || ''), JSON.stringify(compact).slice(0, 160))
+
+  await cdp.navigate(`${srv.url}/?deck=${compact.id}`)
+  await waitFor(cdp.evaluate, `!!(window.wizdeck && window.wizdeck.doc && window.wizdeck.doc.title === '紧凑稿')`, 30_000)
+  const compactInfo = await cdp.evaluate(`(() => {
+    const d = window.wizdeck && window.wizdeck.doc;
+    if (!d) return null;
+    return {
+      slides: d.slides.length,
+      perSlide: d.slides.map((s) => (s.elements || []).length),
+      hasTitle: d.slides.some((s) => (s.elements || []).some((e) => String(e.html || '').includes('紧凑稿标题'))),
+      body: d.slides.some((s) => (s.elements || []).some((e) => String(e.html || '').includes('一条'))),
+    };
+  })()`)
+  check('compact 课件展开后每页都有元素', !!compactInfo && compactInfo.perSlide.every((n) => n > 0),
+    JSON.stringify(compactInfo))
+  check('compact 课件的文字落进了元素', !!compactInfo && compactInfo.hasTitle && compactInfo.body, JSON.stringify(compactInfo))
+  check('compact 课件的页数保留', !!compactInfo && compactInfo.slides === 2, String(compactInfo && compactInfo.slides))
+
   /* 3) 单文件外壳用 file:// 直接打开（双击可用） */
   console.log('\n— 单文件外壳：file:// 直接打开 —')
   await cdp.navigate(pathToFileURL(SHELL).href)

@@ -31,7 +31,7 @@ const GROUPS = [
   { name: 'PPTX 往返（原生表格/图表）', cmd: ['scripts/test-server-pptx.mjs'] },
   { name: '公式导入（OMML 没被降级成图片）', cmd: ['scripts/test-formula-import.mjs'] },
   { name: '高保真导出（可选：需要 Python）', cmd: ['scripts/test-hifidelity-export.mjs'] },
-  { name: '生成入口（两阶段 API）', cmd: ['scripts/test-generate.mjs'] },
+  { name: '生成入口（两阶段 + 原生回读 + 网页配置）', cmd: ['scripts/test-generate.mjs'] },
   { name: '生成按钮（真点一次）', cmd: ['scripts/test-generate-ui.mjs'] },
 ]
 

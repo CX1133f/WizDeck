@@ -91,6 +91,27 @@ Everything listed in the table above, plus:
   equation, built from scratch, so the formula claim is proved against a file
   this project made rather than against somebody else's.
 
+### Palette alignment with TeacherWiz (1.1)
+
+The chrome's colour tokens, the font stack and the default table style were
+retuned to **TeacherWiz's own design tokens** (`TeacherWiz/frontend/src/styles/
+tokens.css`), because a deck generated here is shown inside that product: two
+brand blues one step apart is visible on the same screen.
+
+Touched upstream files:
+
+| File | Change |
+|---|---|
+| `slides/src/styles.css` | token block carries the whole TeacherWiz scale (`--brand-050/100/300`, `--warm-050/-deep`, `--success`, `--danger`, `--aurora`, `--glass`); `--ink-2` moved to the host's `--text-2`; the app font stack is the host's `--font-sans` |
+| `slides/src/brand.ts` | `BRAND` gains `accent050/accent100/accent300`, so the light-blue ramp has one source |
+| `slides/src/model.ts` | `FONT_STACK` is the host's Chinese-first stack; `DEFAULT_TABLE_STYLE` is the host's table look (`--brand-050` header, `--brand-700` text) instead of a dark slate header |
+| `slides/src/styles.css` (start screen) | the dark studio panel became the host's glass-on-aurora language; every colour is now a token, so the dark theme flips automatically |
+| `server/core/build-deck.mjs` | the three generation presets are the host's palette (`brand` / `aurora` / `night`) instead of the previous ink/dusk/paper set |
+
+`scripts/test-brand.mjs` pins the values: it re-states the host's tokens as
+expectations and fails if either side drifts (116 checks, including the
+contrast of every foreground on every preset's ground).
+
 ### Removed in 1.1
 
 `bridge/` (serve.mjs + lib) and `slides/src/pptxbridge.ts` are gone. Their

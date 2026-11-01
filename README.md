@@ -22,11 +22,15 @@ WizDeck 是一套前后端一体的演示引擎：
 
 - **前后端架构**：新增 `server/`（零依赖 HTTP + 框架无关核心），移除 `bridge/`。
   前端改为后端托管的 SPA，同时保留 `.wizdeck.html` 单文件导出。
-- **两阶段生成**：材料 → **摘要 + 可编辑大纲** → 课件。大纲是一份人能读、能改的
-  东西，改一页标题比重新生成一份稿便宜得多。
+- **两阶段生成 + 原生回读**：材料 → **摘要 + 可编辑大纲** → **原生 `.pptx`** →
+  可编辑稿。大纲是一份人能读、能改的东西，改一页标题比重新生成一份稿便宜得多；
+  第 2 阶段先把内容写成真正的 PowerPoint，再读回编辑器，所以「屏幕上能改的」
+  和「文件里有的」是同一组原生对象。
 - **课件仓库**：生成的稿子落在服务端，首屏就是「我的课件」；⌘S 写回服务端，
   自动保存跟着编辑走。
-- **密钥只属于服务端**：浏览器从头到尾没见过它，界面里不再有「模型设置」。
+- **模型可在网页里配置**：密钥只在保存时随同源 `PUT` 发给服务端，落在
+  `data/ai-settings.json`，页面不写 localStorage；`GET /settings/ai` 只回
+  `keySet`，永不回密钥。环境变量仍是部署方的默认值。
 - **可嵌入**：`createApp()` 产出的就是一个 `(req, res)` 处理器，Express / Connect
   直接挂；只想用业务逻辑就连 HTTP 都不要，直接 `import server/core/*`。
 - **回归 9 组**：新增「接口约定与边角」，其余 8 组全部改造成对真实后端执行。
@@ -46,7 +50,7 @@ WizDeck 是一套前后端一体的演示引擎：
 
 | 你想要 | 走哪条路 | 需要什么 |
 |---|---|---|
-| 从材料/主题出稿 | `POST /api/v1/outlines` → `POST /api/v1/decks` | 一个模型（OpenAI 兼容） |
+| 从材料/主题出稿 | `POST /api/v1/outlines` → `POST /api/v1/decks/native` | 一个模型（OpenAI 兼容）+ 转换器 |
 | 打开 `.pptx` 继续改 | `POST /api/v1/imports/pptx` | 装好依赖（esbuild 随 vite 来） |
 | 导出原生 `.pptx` | `POST /api/v1/exports/pptx` | 同上（真表格 / 真图表 / 真文本框） |
 | 导出带**原生公式**的 `.pptx` | `POST /api/v1/exports/pptx-native` | Python + `python-pptx`（可选） |
@@ -72,37 +76,49 @@ npm run build
 #   → slides/dist-web/                 前端（后端托管）
 #   → slides/dist-single/…wizdeck.html 单文件外壳（导出形态）
 
-# 3. 配模型（不配也能用：只是生成入口会说缺什么）
-export WIZDECK_AI_BASE_URL=https://api.openai.com/v1
-export WIZDECK_AI_API_KEY=sk-...
-export WIZDECK_AI_MODEL=gpt-4o-mini
-
-# 4. 起服务
+# 3. 起服务
 npm start
 #   → http://127.0.0.1:4177/
 ```
 
-打开这一页就是工作台：左边填材料、点「生成大纲」、改一改、点「生成课件」；
-右边的「我的课件」是服务端仓库里已有的稿子。
+打开页面后点「配置模型」，填服务地址、模型名和 API Key 即可；密钥保存在服务端
+`data/ai-settings.json`，页面不会留副本。也可以跳过网页配置，改用部署环境变量
+（见 [server/README.md](server/README.md#4-配置)）：
+
+```bash
+export WIZDECK_AI_BASE_URL=https://api.openai.com/v1
+export WIZDECK_AI_API_KEY=sk-...
+export WIZDECK_AI_MODEL=gpt-4o-mini
+```
+
+工作台：左边填材料、点「生成大纲」、改一改、点「生成原生 PPT」；服务端会先写出
+`.pptx`，再把同一份内容读回编辑器。右边的「我的课件」是服务端仓库里已有的稿子。
 
 开发前端时另开一个终端 `npm run dev`（vite 把 `/api` 代理到后端，所以页面里
 的代码在开发和线上完全一样）。
 
 ---
 
-## 三、生成是怎么走的（两阶段）
+## 三、生成是怎么走的（两阶段 + 原生回读）
 
 ```
-材料 / 主题 ──▶ ① 总结 + 大纲 ──▶ （人改大纲）──▶ ② 写成每页内容 ──▶ 课件（compact）
-                 摘要/关键结论/页型/要点              十种页型的字段与上限      编辑器里可改
+材料 / 主题 ─▶ ① 总结 + 大纲 ─▶（人改大纲）─▶ ② 写成每页内容 ─▶ 原生 .pptx ─▶ 回读
+               摘要/关键结论/页型/要点          十种页型的字段与上限        真表格/真图表      可编辑稿
 ```
 
 **为什么要分两步。** 长材料一步出稿时，模型会把注意力花在排版上，材料后半段被
 丢掉，而用户看不到它到底理解了什么。把「理解」单独做成一步、结果摆出来让人改，
 才是「自动总结」真正的用处。
 
+**为什么中间要过一遍原生 PPT。** 用户最终要拿走的是一份 PowerPoint，而不是一段
+只存在于浏览器里的 JSON。第 2 阶段把内容排好版、写成真正的 `.pptx`，再用同一个
+转换器读回来；编辑器打开的就是文件里的东西，表格是 `TableElement`、图表是
+`ChartElement`，导出时不会另长出一套版式。
+
 - 第 1 阶段的产物是人能读的：整套标题、3–5 句摘要、关键结论、页级大纲。
 - 第 2 阶段只负责「把已定稿的大纲写满」——页数、页型、每页要点都已确定，输出更稳。
+- `POST /decks/native` 是首屏默认路线；`POST /decks` 仍保留 compact 输出，给想自己
+  接渲染器的宿主用。
 - 页型只有十种：`cover · section · bullets · two-col · cards · stats · table ·
   chart · quote · closing`。写错的会被裁掉并**在响应里说明**，不静默修。
 - **数据页要有成分**：table 至少 3 列 3 行、chart 至少 3 个分类、stats 至少 2 个
@@ -110,8 +126,9 @@ npm start
 - 提示词同时约束模型：先规划再选页型、相邻两页不重样、材料里没有的数据不要硬造、
   没有依据的数字不要编。
 
-生成的表格页是 `TableElement`、图表页是 `ChartElement`，所以导出 `.pptx` 之后在
-PowerPoint 里仍然是原生对象，不是图片。
+表格页与图表页穿过这条链之后仍然是 `TableElement` / `ChartElement`：在浏览器里
+可改，在 `.pptx` 里也是原生对象，不是图片。生成响应里的 `native` 会报出文件大小、
+页数与转换报告；`GET /api/v1/decks/:id/pptx` 可以取回同一份稿子的原生文件。
 
 ---
 
@@ -192,6 +209,40 @@ postMessage 协议的实现，另有若干能力（元素库、动画）等着**
 的页面数组（`{index, name, svg}` + `warnings`）。它既给高保真导出用，也给助手用。
 
 旧标识 `bento/slides` **不再被写出**；但作为**内嵌文档**被识别时会照常处理。
+
+### 调色板：与 TeacherWiz 的设计令牌逐值一致
+
+WizDeck 的界面色**不是自己的一套**，而是 `TeacherWiz/frontend/src/styles/tokens.css`
+里的同一批值。理由是产品形态：课件在这里生成、挂回宿主里给学生看，两个蓝差一个
+色阶，同屏就露馅。`scripts/test-brand.mjs` 把那批令牌抄成期望值逐条断言（116 条），
+改任何一边没跟另一边就红。
+
+| 角色 | WizDeck token | TeacherWiz token | 值 |
+|---|---|---|---|
+| 主蓝 | `--accent` | `--brand-500` | `#2F80ED` |
+| 实底蓝（白字 AA） | `--accent-solid` | `--brand-600` | `#2470cf` |
+| 深蓝文字 | `--accent-ink` | `--brand-700` | `#1c5bab` |
+| 亮蓝/引导线 | `--blue` | `--brand-400` | `#4C8FF0` |
+| 浅蓝底 | `--accent-050` | `--brand-050` | `#EAF2FD` |
+| 暖橙 | `--warm` | `--warm-500` | `#F2994A` |
+| 页面底 | `--chrome` | `--bg-page` | `#F1F5FB` |
+| 正文 | `--ink` | `--text-1` | `#1E293B` |
+| 次级 | `--ink-2` | `--text-2` | `#5A6B82` |
+
+界面语言也跟着宿主走：起始屏是**极光底 + 玻璃面板**（`--aurora` / `--glass`），
+字体栈是宿主那条中文族在前的 `--font-sans`，表格表头是宿主的「浅蓝底 + 深蓝字」
+（`--brand-050` / `--brand-700`），不再是深墨底白字。
+
+生成课件用的三套主题也取自同一批颜色：
+
+| 预设 | 底色 | 主色 | 文字 | 用在哪 |
+|---|---|---|---|---|
+| `brand` 品牌蓝白 | `#FFFFFF` | `#2F80ED` | `#1E293B` | 默认，白底蓝饰，投影最稳 |
+| `aurora` 极光浅蓝 | `#EAF2FD` | `#1c5bab` | `#1E293B` | 页数多、想要一点底色时 |
+| `night` 深夜讲堂 | `#16273E` | `#8AB4F0` | `#EAF2FD` | 阶梯教室/暗环境 |
+
+每套的正文、次级、主色在各自底上的对比度都在品牌测试里算过（全部 ≥ 4.5:1；
+浅蓝底那次把次要从 `#5A6B82` 压到 `#55657C`，因为原值只有 4.4:1）。
 
 ### 品牌资产
 

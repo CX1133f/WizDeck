@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 WizDeck authors. MIT.
 /**
- * 生成工作台（两阶段）：材料 → 摘要 + 大纲 → 课件。
+ * 生成工作台（两阶段 + 原生回读）：材料 → 摘要 + 大纲 → 原生 .pptx → 可编辑稿。
  *
  * 为什么是大纲而不是「一个主题直接出稿」：
  *   长材料一步出稿时，模型会把注意力花在排布上，材料后半段被丢掉，而用户
  *   看不到它到底理解了什么。把「理解」单独做成一步、结果摆出来让人改，才是
  *   「自动总结」真正的用处 —— 改一页的标题比重新生成一份稿便宜得多。
+ *
+ * 为什么第 2 阶段要过一遍 .pptx：
+ *   调用 `/decks/native`，服务端先写原生文件、再读回来；`apply()` 拿到的就是
+ *   文件里的完整文档，而不是一套只活在浏览器里的临时 JSON。
  *
  * 这个组件同时被首屏（startscreen.ts）和 ⋯ 菜单里的对话框（editor.ts）使用，
  * 所以「生成完直接可编辑」只有一份实现。它不碰文档模型：成稿交给调用方的
@@ -18,7 +22,7 @@ import {
   OUTLINE_KINDS, kindLabel, type GenTheme,
 } from './genform.ts'
 import {
-  generateOutline, generateDeck, pickTextFile,
+  generateOutline, generateNativeDeck, pickTextFile,
   type OutlinePage, type OutlineResult, type ServerStatus,
 } from './api.ts'
 
@@ -28,12 +32,16 @@ export interface WizardApplyMeta {
   title: string
   slides: number
   warnings: string[]
+  /** 这份稿子先写成过原生 .pptx，再回读成可编辑文档 */
+  native?: { bytes: number; editable: boolean }
 }
 
 export interface WizardApi {
   size(): { width: number; height: number }
   /** 把成稿落进编辑器；返回 false 表示这份文档过不了闸门 */
   apply(doc: unknown, meta: WizardApplyMeta): boolean
+  /** 打开网页里的模型配置；保存后返回新的 /health 能力面 */
+  configureAi?(): Promise<ServerStatus | null>
 }
 
 export interface WizardHandle {
@@ -48,7 +56,7 @@ const SAMPLE = '例如：把这份教研记录整理成给家长看的 15 分钟
  * @param api 成稿的落地方式
  * @param status 服务端能力面（决定「生成」是否可用、模型是谁）
  */
-export function createWizard(api: WizardApi, status: ServerStatus): WizardHandle {
+export function createWizard(api: WizardApi, initialStatus: ServerStatus): WizardHandle {
   const el = document.createElement('div')
   el.className = 'wd-gen'
 
@@ -60,12 +68,15 @@ export function createWizard(api: WizardApi, status: ServerStatus): WizardHandle
   let audience = ''
   let tone: string = GEN_TONES[0]
   let language: string = GEN_LANGS[0]
-  let theme: GenTheme = 'ink'
+  let theme: GenTheme = 'brand'
   let result: OutlineResult | null = null
   let busy = false
   let error = ''
+  let status = initialStatus
 
-  const canGenerate = status.canGenerate === true
+  const canGenerate = () => status.canGenerate === true
+  /* 第 2 阶段要真的写出 .pptx 再读回来；转换器不可用时前端不假装能生成。 */
+  const canNative = () => canGenerate() && status.canExport !== false
 
   function render() {
     if (step === 'input') {
@@ -80,9 +91,24 @@ export function createWizard(api: WizardApi, status: ServerStatus): WizardHandle
   /* ── 第 1 步：材料 ─────────────────────────────────────────────────── */
 
   function renderInput(): string {
-    const aiLine = canGenerate
-      ? `<div class="wd-gen-ai">${t('后端模型')}：<b>${escapeHtml(status.aiModel || '')}</b>${status.aiHost ? ` · ${escapeHtml(status.aiHost)}` : ''}</div>`
-      : `<div class="wd-gen-ai is-warn">${t('后端还没有配置模型，生成不可用。在服务端设置 WIZDECK_AI_BASE_URL / WIZDECK_AI_API_KEY / WIZDECK_AI_MODEL 后重启。')}</div>`
+    const sourceLabel = status.aiSource === 'web' ? t('网页配置')
+      : status.aiSource === 'env' ? t('环境变量')
+        : status.aiSource === 'host' ? t('宿主注入') : ''
+    const configBtn = typeof api.configureAi === 'function'
+      ? `<button type="button" class="wd-gen-config">${t(canGenerate() ? '配置' : '配置模型')}</button>`
+      : ''
+    const aiLine = canGenerate()
+      ? `<div class="wd-gen-ai">${t('后端模型')}：<b>${escapeHtml(status.aiModel || '')}</b>` +
+        `${status.aiHost ? ` · ${escapeHtml(status.aiHost)}` : ''}` +
+        `${sourceLabel ? ` <span class="wd-gen-source">${escapeHtml(sourceLabel)}</span>` : ''}` +
+        `${configBtn}</div>` +
+        (canNative()
+          ? ''
+          : `<div class="wd-gen-ai is-warn">${t('服务端转换器不可用，暂时无法生成原生 PPT。先在 slides/ 执行 npm install 再重启。')}</div>`)
+      : `<div class="wd-gen-ai is-warn">` +
+          `<div>${t('后端还没有配置模型，生成不可用。')}</div>` +
+          `<div class="wd-gen-aihint">${t('可以直接在网页里配置；部署方也可以设置服务端环境变量。')}</div>` +
+          `${configBtn}</div>`
     return (
       `<div class="wd-gen-grid">` +
         `<label class="wd-gen-span">${t('材料')}` +
@@ -109,7 +135,7 @@ export function createWizard(api: WizardApi, status: ServerStatus): WizardHandle
         aiLine +
         `<div class="ed-generr"></div>` +
         `<div class="wd-gen-actions">` +
-          `<button type="button" class="wd-gen-go ed-primary"${canGenerate ? '' : ' disabled'}>${t('生成大纲')}</button>` +
+          `<button type="button" class="wd-gen-go ed-primary"${canGenerate() ? '' : ' disabled'}>${t('生成大纲')}</button>` +
         `</div>` +
       `</div>`
     )
@@ -146,6 +172,40 @@ export function createWizard(api: WizardApi, status: ServerStatus): WizardHandle
         materialTitle = file.name
         render()
       })()
+    })
+    el.querySelectorAll<HTMLButtonElement>('.wd-gen-config').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        void (async () => {
+          if (!api.configureAi) return
+          /* 配置框关掉后会 render()；先把用户已经打了一半的内容收回状态，
+             否则填了材料再点「配置模型」会被清空。 */
+          material = ta.value
+          topic = tp.value.trim()
+          audience = au.value.trim()
+          pages = Math.max(3, Math.min(30, Number(pg.value) || 9))
+          tone = tn.value
+          language = lg.value
+          btn.disabled = true
+          const label = btn.textContent
+          btn.textContent = t('打开配置…')
+          try {
+            const next = await api.configureAi()
+            if (next) {
+              status = next
+              error = ''
+              render()
+            }
+          } catch (e) {
+            error = (e as Error).message
+            err.textContent = error
+          } finally {
+            if (btn.isConnected) {
+              btn.disabled = false
+              btn.textContent = label
+            }
+          }
+        })()
+      })
     })
     go?.addEventListener('click', () => {
       material = ta.value
@@ -205,9 +265,10 @@ export function createWizard(api: WizardApi, status: ServerStatus): WizardHandle
     return (
       `<div class="wd-outline">` +
         `<div class="wd-outline-head">` +
-          `<div class="wd-outline-title">${escapeHtml(r.title || topic || t('大纲'))}</div>` +
+          `<div class="wd-outline-title">${escapeHtml(r.title || topic || t('PPT 大纲'))}</div>` +
           `<div class="wd-outline-meta">${r.pages} ${t('页')}${r.model ? ` · ${escapeHtml(r.model)}` : ''}</div>` +
         `</div>` +
+        `<div class="wd-gen-hint">${t('大纲可以直接改。生成时先写成原生 PowerPoint，再以可编辑元素打开。')}</div>` +
         `<label class="wd-outline-summary">${t('摘要（可以改，它会被用来写每一页的内容）')}` +
           `<textarea class="gen-summary" rows="4"></textarea>` +
         `</label>` +
@@ -222,7 +283,7 @@ export function createWizard(api: WizardApi, status: ServerStatus): WizardHandle
         `</div>` +
         `<div class="ed-generr"></div>` +
         `<div class="wd-gen-actions">` +
-          `<button type="button" class="wd-gen-build ed-primary">${t('生成课件')}</button>` +
+          `<button type="button" class="wd-gen-build ed-primary"${canNative() ? '' : ' disabled'}>${t('生成原生 PPT')}</button>` +
         `</div>` +
       `</div>`
     )
@@ -311,6 +372,11 @@ export function createWizard(api: WizardApi, status: ServerStatus): WizardHandle
 
   async function runBuild(summaryText: string) {
     if (busy || !result) return
+    if (!canNative()) {
+      error = t('服务端转换器不可用，暂时无法生成原生 PPT')
+      el.querySelector<HTMLElement>('.ed-generr')!.textContent = error
+      return
+    }
     const outline = readOutlineFromDom()
     if (!outline.length) {
       error = t('大纲里至少要有一页')
@@ -323,9 +389,9 @@ export function createWizard(api: WizardApi, status: ServerStatus): WizardHandle
     const back = el.querySelector<HTMLButtonElement>('.wd-gen-back')!
     btn.disabled = true
     back.disabled = true
-    btn.textContent = t('正在生成课件…')
+    btn.textContent = t('正在生成原生 PPT…')
     try {
-      const built = await generateDeck({
+      const built = await generateNativeDeck({
         outline,
         topic,
         title: result.title,
@@ -334,18 +400,24 @@ export function createWizard(api: WizardApi, status: ServerStatus): WizardHandle
         theme,
         size: api.size(),
       })
+      /* 服务端已经写完 .pptx 并读回来了；这一步是把它装进编辑器。 */
+      btn.textContent = t('正在渲染可编辑稿…')
+      await new Promise((resolve) => setTimeout(resolve, 0))
       const ok = api.apply(built.doc, {
         id: built.id,
         title: built.title,
         slides: built.slides,
         warnings: built.warnings,
+        native: built.native
+          ? { bytes: built.native.bytes, editable: built.native.editable }
+          : undefined,
       })
       if (!ok) throw new Error(t('生成结果不是可用文档'))
     } catch (e) {
       error = (e as Error).message
       btn.disabled = false
       back.disabled = false
-      btn.textContent = t('生成课件')
+      btn.textContent = t('生成原生 PPT')
       el.querySelector<HTMLElement>('.ed-generr')!.textContent = error
     } finally {
       busy = false

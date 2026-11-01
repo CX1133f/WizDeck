@@ -50,9 +50,13 @@ const TIMEOUT = {
   status: 8_000,
   outline: 240_000,
   deck: 330_000,
+  /** 生成 + 写 PPTX + 回读；比只生成 compact 多两步转换 */
+  nativeDeck: 420_000,
   convert: 180_000,
   native: 240_000,
   deck_read: 30_000,
+  settings: 15_000,
+  ai_test: 45_000,
 }
 
 async function request(
@@ -127,6 +131,8 @@ export interface ServerStatus {
   canGenerate?: boolean
   aiModel?: string
   aiHost?: string
+  /** 模型配置从哪来：网页保存 / 服务端环境变量 / 宿主注入 */
+  aiSource?: 'web' | 'env' | 'host' | 'none'
   /** 后端要求 Bearer 令牌（部署在网关后面的情形） */
   needsAuth?: boolean
   version?: string
@@ -138,7 +144,7 @@ interface HealthPayload {
   ok: boolean
   service: string
   version: string
-  ai: { ok: boolean; host: string; model: string; reason: string }
+  ai: { ok: boolean; host: string; model: string; reason: string; source?: 'web' | 'env' | 'host' | 'none' }
   python: { ok: boolean }
   convert: { ok: boolean; error: string }
   features: { generate: boolean; pptxImport: boolean; pptxExport: boolean; pptxNative: boolean }
@@ -173,6 +179,7 @@ export async function serverStatus(force = false): Promise<ServerStatus> {
         canGenerate: f.generate === true,
         aiModel: h.ai && h.ai.ok ? h.ai.model : '',
         aiHost: h.ai && h.ai.ok ? h.ai.host : '',
+        aiSource: (h.ai && h.ai.source) || 'none',
         reason: convertOk ? undefined : (h.convert && h.convert.error) || undefined,
       }
     }
@@ -181,6 +188,71 @@ export async function serverStatus(force = false): Promise<ServerStatus> {
   }
   statusCache = { at: Date.now(), value }
   return value
+}
+
+/* ── 模型配置（网页里改；密钥只在保存时经过页面） ─────────────────────── */
+
+export type AiConfigSource = 'web' | 'env' | 'host' | 'none'
+
+export interface AiSettingsState {
+  configured: boolean
+  source: AiConfigSource
+  baseUrl: string
+  model: string
+  keySet: boolean
+  updatedAt?: string
+  canConfigure: boolean
+  lockedReason?: string
+  reason?: string
+}
+
+export interface AiSettingsInput {
+  baseUrl: string
+  model: string
+  /** 留空 = 沿用服务端已保存 / 环境变量里的密钥 */
+  apiKey?: string
+}
+
+export interface AiConnectionTest {
+  ok: boolean
+  model: string
+  host: string
+  reply: string
+  ms: number
+}
+
+interface AiSettingsPayload {
+  ok: boolean
+  settings: AiSettingsState
+}
+
+export async function getAiSettings(): Promise<AiSettingsState> {
+  const r = await json<AiSettingsPayload>('/settings/ai', { method: 'GET' }, TIMEOUT.settings)
+  return r.settings
+}
+
+export async function saveAiSettings(input: AiSettingsInput): Promise<AiSettingsState> {
+  const r = await json<AiSettingsPayload>('/settings/ai', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  }, TIMEOUT.settings)
+  return r.settings
+}
+
+export async function clearAiSettings(): Promise<AiSettingsState> {
+  const r = await json<AiSettingsPayload>('/settings/ai', { method: 'DELETE' }, TIMEOUT.settings)
+  return r.settings
+}
+
+/** 用 draft 值测试连接；密钥留空时服务端沿用已保存 / 环境里的那一把。 */
+export async function testAiConnection(input: AiSettingsInput): Promise<AiConnectionTest> {
+  const r = await json<{ ok: boolean; test: AiConnectionTest }>('/settings/ai/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  }, TIMEOUT.ai_test)
+  return r.test
 }
 
 /* ── 第 1 阶段：材料 → 摘要 + 大纲 ─────────────────────────────────────── */
@@ -261,6 +333,56 @@ export function generateDeck(req: DeckRequest): Promise<DeckResult> {
     theme: req.theme || '',
     size: req.size || null,
   }, TIMEOUT.deck)
+}
+
+/** 原生路线额外回传的东西：文件确实写过、写回读、有多大。 */
+export interface NativeDeckInfo {
+  generated: boolean
+  editable: boolean
+  slides: number
+  bytes: number
+  width?: number
+  height?: number
+  /** API 相对路径（GET）；下载的是这份稿子当前的可编辑内容 */
+  download: string
+  export?: { carried?: number; approximated?: number; dropped?: number }
+  import?: { carried?: number; approximated?: number; dropped?: number }
+}
+
+export interface NativeDeckResult extends DeckResult {
+  native: NativeDeckInfo
+}
+
+/**
+ * 第 2 阶段（原生路线）：大纲 → 原生 .pptx → 可编辑文档。
+ *
+ * 服务端先把内容写成真正的 PowerPoint，再读回来交给编辑器。返回的 doc 是
+ * **完整文档**（不是 compact），表格/图表在文件里和编辑器里都是原生对象。
+ */
+export function generateNativeDeck(req: DeckRequest): Promise<NativeDeckResult> {
+  return post<NativeDeckResult>('/decks/native', {
+    outline: req.outline,
+    topic: req.topic || '',
+    title: req.title || '',
+    summary: req.summary || '',
+    keyPoints: req.keyPoints || [],
+    theme: req.theme || '',
+    size: req.size || null,
+  }, TIMEOUT.nativeDeck)
+}
+
+/** 下载服务端保存的课件对应的原生 .pptx（按当前内容现场导出）。 */
+export async function downloadDeckPptx(id: string, fallbackTitle = 'wizdeck'): Promise<PptxExportResult> {
+  const res = await request(`/decks/${encodeURIComponent(id)}/pptx`, { method: 'GET' }, TIMEOUT.convert)
+  if (!res.ok) {
+    const payload = (await res.json().catch(() => ({}))) as { detail?: string; error?: string }
+    throw new ApiError(payload.detail || `服务端返回 ${res.status}`, payload.error || `http-${res.status}`, res.status)
+  }
+  return {
+    blob: await res.blob(),
+    fileName: fileNameOf(res, safeName(fallbackTitle, '.pptx')),
+    slides: Number(res.headers.get('X-WizDeck-Slides') || '0'),
+  }
 }
 
 /* ── 课件的增删改查 ─────────────────────────────────────────────────────── */

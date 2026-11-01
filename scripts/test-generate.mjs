@@ -13,9 +13,11 @@
      4. 撑不起的数据页降级成要点页（内容不丢），并说出来
      5. 大纲里的修改真的进了第 2 阶段（用户改的标题出现在模型请求里）
      6. 听众/语气/语言进提示词；提示词本身要求页型多变、数据克制、不编数字
-     7. 上游错误的四种分类、密钥抹除、截断点破
-     8. 课件 CRUD：列表/打开/保存/删除；保存后再打开能拿到改动
-     9. 没配模型时 503 且说清缺哪一项
+     7. 原生路线：大纲 → .pptx → 可编辑；表格/图表/饼图数值穿过文件不丢
+     8. 上游错误的四种分类、密钥抹除、截断点破
+     9. 课件 CRUD：列表/打开/保存/删除；保存后再打开能拿到改动
+    10. 没配模型时 503 且说清缺哪一项
+    11. 网页模型配置：保存 / 不回密钥 / 测试连接 / 跨重启保留 / 清除回落
 
    用法：node scripts/test-generate.mjs
    ========================================================================== */
@@ -25,7 +27,8 @@ import { startFakeAi } from './lib/fake-ai.mjs'
 const SECRET = 'sk-test-SECRET-do-not-echo-1234'
 const MODEL = 'mock-model'
 const SIZE = { width: 1280, height: 720 }
-const INK = { background: '#0A111E' }
+/* TeacherWiz 的「品牌蓝白」预设：白底 + 主蓝 + 深墨字。 */
+const BRAND_THEME = { background: '#FFFFFF', accent: '#2F80ED', color: '#1E293B' }
 const KINDS = ['cover', 'section', 'bullets', 'two-col', 'cards', 'stats', 'table', 'chart', 'quote', 'closing']
 
 let pass = 0
@@ -115,7 +118,7 @@ try {
   console.log('\n— POST /decks（第 2 阶段：大纲 → 课件）—')
   const d1 = await api(intel.url, '/decks', {
     method: 'POST',
-    body: { outline: o1.json.outline, topic: '季度回顾', title: o1.json.title, summary: o1.json.summary, theme: 'ink', size: SIZE },
+    body: { outline: o1.json.outline, topic: '季度回顾', title: o1.json.title, summary: o1.json.summary, theme: 'brand', size: SIZE },
   })
   check('返回 200', d1.status === 200, d1.text.slice(0, 200))
   check('拿到课件 id', typeof d1.json.id === 'string' && d1.json.id.startsWith('dk_'), d1.json.id)
@@ -167,7 +170,7 @@ try {
 
   /* 数字页：大数字用强调色、字号按小轴缩放 */
   const statsNums = slides.flatMap((s) => s.elements)
-    .filter((e) => e.type === 'text' && e.color === '#5B8CFF' && Number(e.fontSize) >= 40)
+    .filter((e) => e.type === 'text' && e.color === BRAND_THEME.accent && Number(e.fontSize) >= 40)
   check('数字页的大数字用强调色、字号跟着缩放（64 → 51）', statsNums.length >= 2 && statsNums.every((e) => e.fontSize === 51),
     `${statsNums.length} 个 / ${JSON.stringify(statsNums.map((e) => e.fontSize))}`)
 
@@ -190,9 +193,14 @@ try {
     slides.some((s) => s.layout === 'layout-title-content' && s.elements.some((e) => e.role === 'body' && /甲/.test(e.md))))
 
   console.log('\n— 主题与落库 —')
-  check('主题预设落在 doc.theme', doc.theme && doc.theme.background === INK.background, JSON.stringify(doc.theme))
-  check('每页都盖了主题背景', slides.every((s) => s.background === INK.background))
-  check('列表条目带页数与主题', d1.json.deck && d1.json.deck.slides === slides.length && d1.json.deck.theme === 'ink',
+  check('主题预设落在 doc.theme', !!doc.theme && doc.theme.background === BRAND_THEME.background
+    && doc.theme.accent === BRAND_THEME.accent && doc.theme.color === BRAND_THEME.color, JSON.stringify(doc.theme))
+  check('封面/章节/结尾落在深色面，内容页用主题底色',
+    slides.every((s) => (s.layout === 'layout-title' || s.layout === 'layout-section')
+      ? s.background === '#16273E'
+      : s.background === BRAND_THEME.background),
+    JSON.stringify(slides.map((s) => [s.layout || 'data', s.background])))
+  check('列表条目带页数与主题', d1.json.deck && d1.json.deck.slides === slides.length && d1.json.deck.theme === 'brand',
     JSON.stringify(d1.json.deck))
   check('响应里不含密钥', noSecret(d1))
 
@@ -217,7 +225,7 @@ try {
 
   console.log('\n— 画框跟着课件尺寸走 —')
   const big = await api(intel.url, '/decks', {
-    method: 'POST', body: { outline: o1.json.outline, theme: 'ink', size: { width: 1600, height: 900 } },
+    method: 'POST', body: { outline: o1.json.outline, theme: 'brand', size: { width: 1600, height: 900 } },
   })
   const bigTbl = ((big.json.doc || {}).slides || []).flatMap((s) => s.elements).find((e) => e.type === 'table')
   check('1600×900 的画布上表格是 120/200/1360/620',
@@ -229,7 +237,71 @@ try {
     nosizeFrames.length > 0 && nosizeFrames.every((e) => e.x >= 0 && e.y >= 0 && e.x + e.w <= 1280 && e.y + e.h <= 720),
     JSON.stringify(nosizeFrames.map((e) => [e.x, e.y, e.w, e.h])))
 
-  /* ── 4. 课件 CRUD ─────────────────────────────────────────────────── */
+  /* ── 4. 原生路线：大纲 → .pptx → 可编辑 ────────────────────────────── */
+  console.log('\n— 原生路线：大纲 → .pptx → 可编辑 —')
+  const native = await api(intel.url, '/decks/native', {
+    method: 'POST',
+    body: {
+      outline: o1.json.outline,
+      topic: '季度回顾',
+      title: o1.json.title,
+      summary: o1.json.summary,
+      theme: 'brand',
+      size: SIZE,
+    },
+  })
+  check('原生路线返回 200', native.status === 200, native.text.slice(0, 200))
+  const nativeDoc = native.json.doc || {}
+  const nativeSlides = Array.isArray(nativeDoc.slides) ? nativeDoc.slides : []
+  const nativeEls = nativeSlides.flatMap((s) => s.elements || [])
+  check('返回的是完整文档（不是 compact）', nativeDoc.format === 'wizdeck/slides' && nativeDoc.compact !== true,
+    JSON.stringify({ format: nativeDoc.format, compact: nativeDoc.compact }))
+  check('原生 PPT 真的写过，并且回读成了可编辑稿',
+    native.json.native && native.json.native.generated === true
+    && native.json.native.editable === true && native.json.native.bytes > 1000,
+    JSON.stringify(native.json.native))
+  check('回读后页数与落库一致',
+    nativeSlides.length === native.json.slides && nativeSlides.length === native.json.deck.slides,
+    JSON.stringify({ doc: nativeSlides.length, api: native.json.slides, stored: native.json.deck.slides }))
+  check('回读后表格仍是真表格、图表仍是真图表',
+    nativeEls.some((e) => e.type === 'table') && nativeEls.some((e) => e.type === 'chart'),
+    JSON.stringify(Object.fromEntries([...new Set(nativeEls.map((e) => e.type))].map((t) => [t, nativeEls.filter((e) => e.type === t).length]))))
+  const nativePie = nativeEls.find((e) => e.type === 'chart'
+    && (e.preset === 'pie' || e.option?.series?.[0]?.type === 'pie'))
+  const pieValues = nativePie && Array.isArray(nativePie.option.series[0].data)
+    ? nativePie.option.series[0].data.map((d) => (d && typeof d === 'object' ? Number(d.value) : Number(d)))
+    : []
+  check('饼图过一遍原生 PPT 后数值没被写成 0',
+    pieValues.length === 3 && pieValues.every((n) => Number.isFinite(n) && n > 0) && pieValues.reduce((a, b) => a + b, 0) === 100,
+    JSON.stringify(nativePie && nativePie.option))
+  check('生成结果里没有内容损失警告', !((native.json.warnings || []).join('\n')).includes('原生 PPT 导出'),
+    (native.json.warnings || []).join('\n'))
+
+  const dl = await fetch(`${intel.url}${native.json.native.download}`)
+  const dlBytes = new Uint8Array(await dl.arrayBuffer())
+  check('可以下载这份原生 .pptx', dl.status === 200
+    && dl.headers.get('content-type') === 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    && Buffer.from(dlBytes.slice(0, 2)).toString('utf8') === 'PK',
+    `${dl.status} ${dl.headers.get('content-type')} ${dlBytes.length}`)
+  const reimport = await fetch(`${intel.url}/api/v1/imports/pptx`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: dlBytes,
+  })
+  const reimported = await reimport.json()
+  check('下载到的 .pptx 能重新打开成同页数的可编辑文档',
+    reimport.status === 200 && reimported.ok && reimported.slides === nativeSlides.length,
+    `${reimport.status} ${reimported.slides} / ${nativeSlides.length}`)
+  const rePie = (reimported.doc?.slides || []).flatMap((s) => s.elements || [])
+    .find((e) => e.type === 'chart' && (e.preset === 'pie' || e.option?.series?.[0]?.type === 'pie'))
+  const rePieValues = rePie && Array.isArray(rePie.option.series[0].data)
+    ? rePie.option.series[0].data.map((d) => (d && typeof d === 'object' ? Number(d.value) : Number(d)))
+    : []
+  check('再导出一次，饼图数值仍然是 52/30/18（没有变成 0）',
+    rePieValues.length === 3 && rePieValues.every((n) => n > 0) && rePieValues.reduce((a, b) => a + b, 0) === 100,
+    JSON.stringify(rePie && rePie.option))
+
+  /* ── 5. 课件 CRUD ─────────────────────────────────────────────────── */
   console.log('\n— 课件仓库 —')
   const list1 = await api(intel.url, '/decks')
   check('列表返回生成过的课件', list1.json.total >= 2 && Array.isArray(list1.json.items), String(list1.json.total))
@@ -283,6 +355,70 @@ try {
   const bgen = await api(bare.url, '/outlines', { method: 'POST', body: { topic: 'x' } })
   check('未配模型：生成 → 503 + ai-missing', bgen.status === 503 && bgen.json.error === 'ai-missing', `${bgen.status} ${bgen.json.error}`)
   check('未配模型：措辞告诉人怎么配', /WIZDECK_AI_/.test(bgen.json.detail || ''), bgen.json.detail)
+
+  /* ── 6. 网页模型配置 ──────────────────────────────────────────────── */
+  console.log('\n— 网页模型配置 —')
+  const SETTINGS_KEY = 'sk-web-settings-secret-9876'
+  const envState = await api(intel.url, '/settings/ai')
+  check('环境变量作为来源被报出来', envState.json.settings.source === 'env' && envState.json.settings.keySet === true,
+    JSON.stringify(envState.json.settings))
+  const emptyCfg = await api(bare.url, '/settings/ai')
+  check('没配模型时来源是 none，且允许网页配置',
+    emptyCfg.json.settings.source === 'none' && emptyCfg.json.settings.canConfigure === true
+    && emptyCfg.json.settings.configured === false, JSON.stringify(emptyCfg.json.settings))
+  const badBase = await api(bare.url, '/settings/ai', {
+    method: 'PUT', body: { baseUrl: 'http://example.com/v1', apiKey: SETTINGS_KEY, model: MODEL },
+  })
+  check('非本机 http 地址被拒绝', badBase.status === 400 && badBase.json.error === 'bad-base-url',
+    `${badBase.status} ${badBase.json.error}`)
+  const missingKey = await api(bare.url, '/settings/ai', {
+    method: 'PUT', body: { baseUrl: ai.url, model: MODEL },
+  })
+  check('第一次配置必须给密钥', missingKey.status === 400 && missingKey.json.error === 'missing-api-key',
+    `${missingKey.status} ${missingKey.json.error}`)
+  const saved = await api(bare.url, '/settings/ai', {
+    method: 'PUT', body: { baseUrl: ai.url, apiKey: SETTINGS_KEY, model: MODEL },
+  })
+  check('网页配置保存成功', saved.status === 200 && saved.json.settings.source === 'web'
+    && saved.json.settings.keySet === true && saved.json.settings.model === MODEL, saved.text.slice(0, 300))
+  check('保存响应不回密钥', !saved.text.includes(SETTINGS_KEY))
+  const readBack = await api(bare.url, '/settings/ai')
+  check('重新读取仍然没有密钥', !readBack.text.includes(SETTINGS_KEY)
+    && readBack.json.settings.baseUrl === ai.url && readBack.json.settings.model === MODEL,
+    readBack.text)
+  const webHealth = await api(bare.url, '/health')
+  check('配置后 /health 说模型可用了', webHealth.json.ai.ok === true
+    && webHealth.json.ai.source === 'web' && webHealth.json.features.generate === true,
+    JSON.stringify(webHealth.json.ai))
+  check('健康检查里也没有密钥', !webHealth.text.includes(SETTINGS_KEY))
+  const webOutline = await api(bare.url, '/outlines', { method: 'POST', body: { topic: '网页配置测试', pages: 5 } })
+  check('配置后真的能生成大纲', webOutline.status === 200 && Array.isArray(webOutline.json.outline),
+    `${webOutline.status} ${webOutline.text.slice(0, 200)}`)
+  const test = await api(bare.url, '/settings/ai/test', {
+    method: 'POST', body: { baseUrl: ai.url, model: MODEL },
+  })
+  check('测试连接可用（密钥留空沿用已保存的）', test.status === 200 && test.json.test.ok === true,
+    `${test.status} ${test.text.slice(0, 200)}`)
+  check('测试连接不回密钥', !test.text.includes(SETTINGS_KEY))
+  const patched = await api(bare.url, '/settings/ai', {
+    method: 'PUT', body: { baseUrl: ai.url, model: MODEL },
+  })
+  check('改模型名时留空密钥可以沿用旧密钥', patched.status === 200 && patched.json.settings.keySet === true,
+    `${patched.status} ${patched.text.slice(0, 200)}`)
+
+  /* 落盘要能扛过一次重启：新进程从同一个 dataDir 读到网页配置。 */
+  const restarted = await startServer({ dataDir: bare.dataDir })
+  cleanups.push(() => restarted.stop())
+  const restartedHealth = await api(restarted.url, '/health')
+  check('网页配置能跨服务重启保留', restartedHealth.json.ai.ok === true
+    && restartedHealth.json.ai.source === 'web', JSON.stringify(restartedHealth.json.ai))
+
+  const cleared = await api(bare.url, '/settings/ai', { method: 'DELETE' })
+  check('清除网页配置后回到 none', cleared.status === 200 && cleared.json.settings.source === 'none'
+    && cleared.json.settings.keySet === false, JSON.stringify(cleared.json.settings))
+  const clearHealth = await api(bare.url, '/health')
+  check('清除后模型不可用', clearHealth.json.ai.ok === false && clearHealth.json.features.generate === false,
+    JSON.stringify(clearHealth.json.ai))
 
   /* ── 收尾 ─────────────────────────────────────────────────────────── */
   console.log('')

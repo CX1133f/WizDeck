@@ -22,10 +22,21 @@ import { PACKED, PACKED_LOCALES } from './i18n/packed'
 import { PACK_BLOCK_TYPE, readPacksFromShell, refreshPacksForVersion, shellBlocksForPacks } from './packs'
 import { registerShellBlocks } from '../../kernel/src/save.ts'
 import { registerUpdatePrepare } from '../../kernel/src/update.ts'
-import { registerI18n, locale as localeCode } from '../../kernel/src/i18n.ts'
+import { registerI18n, locale as localeCode, setLocale } from '../../kernel/src/i18n.ts'
 import type { LocaleChoice } from '../../kernel/src/i18n.ts'
 
 export type { Catalog } from '../../kernel/src/i18n.ts'
+
+/**
+ * 只支持中文。
+ *
+ * 界面语言固定为简体中文，**不读**浏览器/系统的语言偏好 —— 一个嵌在中文
+ * 教学产品里的编辑器，界面跟着操作系统的语言漂走是 bug，不是功能。
+ *
+ * 引擎与语言包都还在（`i18n/packs` 里那二十多种），所以以后要把语言选择器
+ * 加回来，只需要删掉这一行；现在没有任何入口能改它。
+ */
+setLocale('zh-Hans')
 
 /** Locales offered in the About picker (label in its own language). */
 const CHOICES: LocaleChoice[] = [

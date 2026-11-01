@@ -18,11 +18,10 @@
 //     Fallback is the producer's own hand-built downlevel rendering. Taking
 //     it is strictly more honest than half-reading a Choice — and an mc-blind
 //     walk would import Choice AND Fallback, i.e. everything twice.
-//   - transition is ALWAYS 'none'. slides' own constructors default to 'fade'
-//     while 71 of 79 census slides specify no transition (a hard cut); the
-//     corpus's only real transition is Morph, and a failed morph pairing
-//     degrades WORSE than a cut (spike: unwanted whole-slide fade). M0
-//     imports no motion at all.
+//   - transition is read from p:transition for the three effects the writer
+//     emits (fade / push / zoom). Everything else — Morph in particular, which
+//     is an mc:AlternateContent extension — is a hard cut: a failed morph
+//     pairing degrades WORSE than the cut it replaces.
 //   - PRUNE. 500 layout parts serve 79 slides — ~85% of the package is dead
 //     template. Layouts are resolved through (inherit.ts) but never imported
 //     as doc.layouts, and only media an imported slide actually references is
@@ -172,6 +171,21 @@ function lowestStop(grad: XElem, theme: ThemeCtx, phClr: string | undefined): st
     if (c && pos < bestPos) { best = c.css; bestPos = pos }
   }
   return best
+}
+
+/**
+ * slide.transition from p:transition. Only the three effects the writer emits
+ * (and wizdeck can show) are imported; anything else — Morph, galleries,
+ * splash effects — is a hard cut rather than a guessed fade. A failed morph
+ * pairing animates WORSE than the cut it was standing in for.
+ */
+function transitionOf(sld: XElem | undefined): 'none' | 'fade' | 'slide' | 'zoom' {
+  const tr = sld && kid(sld, NS.p, 'transition')
+  if (!tr) return 'none'
+  if (kid(tr, NS.p, 'fade')) return 'fade'
+  if (kid(tr, NS.p, 'push') || kid(tr, NS.p, 'wipe')) return 'slide'
+  if (kid(tr, NS.p, 'zoom')) return 'zoom'
+  return 'none'
 }
 
 /**
@@ -586,7 +600,7 @@ export async function convertPptx(bytes: Uint8Array): Promise<ConvertResult> {
       id: `s${n}`,
       name: (cSldEl && attr(cSldEl, 'name')) || `Slide ${n}`,
       background: backgroundOf(ctx, n),
-      transition: 'none',
+      transition: transitionOf(slideXml),
       notes,
       elements,
     }

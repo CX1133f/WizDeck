@@ -35,7 +35,7 @@ export function healthHandler(ctx) {
       pid: process.pid,
       startedAt,
       uptimeMs: Date.now() - Date.parse(startedAt),
-      ai: { ok: ai.ok, host: ai.host, model: ai.model, reason: ai.reason },
+      ai: { ok: ai.ok, host: ai.host, model: ai.model, reason: ai.reason, source: ai.source || 'env' },
       python: {
         ok: !!python.ok,
         version: python.version || '',

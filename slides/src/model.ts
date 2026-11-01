@@ -730,8 +730,11 @@ let counter = 0
 export const uid = (prefix = 'el') =>
   `${prefix}-${Date.now().toString(36)}-${(counter++).toString(36)}${Math.random().toString(36).slice(2, 6)}`
 
+/* TeacherWiz 的字体栈：中文族在前。投影和打印里第一个可用族决定字形，
+   'Microsoft YaHei' / 'PingFang SC' 覆盖了这套产品实际被使用的中文环境；
+   后面的西文族只在这两者都缺席时才轮到（板书/讲义里的英文仍是同一套字形）。 */
 export const FONT_STACK =
-  "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
+  "'Microsoft YaHei', 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
 
 export const MONOSPACE_FONT_STACK =
   "ui-monospace, 'SFMono-Regular', 'Berkeley Mono', 'Menlo', 'Consolas', monospace"
@@ -920,11 +923,14 @@ export function defaultCode(partial: Partial<CodeElement> = {}): CodeElement {
   }
 }
 
+/* 表头 = 品牌浅蓝底 + 深蓝字，和 TeacherWiz 后台里的表格同一套观感
+   （宿主：--brand-050 底 / --brand-700 字）。以前是深墨底白字：在一份白底
+   课件里，那一块深色会把整页压下去，缩略图上看着像「这一页坏了」。 */
 const DEFAULT_TABLE_STYLE: TableStyle = {
-  headerBg: BRAND.ink,
-  headerColor: '#FFFFFF',
-  zebra: 'rgba(30,42,58,0.05)',
-  borderColor: 'rgba(30,42,58,0.14)',
+  headerBg: BRAND.accent050,
+  headerColor: BRAND.accentInk,
+  zebra: 'rgba(47,128,237,0.04)',
+  borderColor: BRAND.accent100,
   borderWidth: 1,
   cellPadX: 16,
   cellPadY: 11,
@@ -1101,10 +1107,12 @@ const bar = (id: string, frame: { x: number; y: number; w: number; h: number }):
   rotation: 0, opacity: 1, fill: BRAND.accent, stroke: 'transparent', strokeWidth: 0, radius: 2,
 })
 
-/** A card backdrop: a soft panel grouped with the text that sits on it. */
+/** A card backdrop: a soft panel grouped with the text that sits on it.
+ *  Brand-cool (#EEF3FB), not the old warm paper — a beige slab on a white
+ *  brand deck read as another product's template. */
 const card = (id: string, frame: { x: number; y: number; w: number; h: number }, role: string): ShapeElement => ({
   id, type: 'shape', shape: 'rect', ...frame,
-  rotation: 0, opacity: 1, fill: '#F3F0EA', stroke: 'transparent', strokeWidth: 0, radius: 16,
+  rotation: 0, opacity: 1, fill: '#EEF3FB', stroke: 'transparent', strokeWidth: 0, radius: 16,
   groupId: `l3c-g${role.slice(-1)}`,
 })
 
@@ -1254,15 +1262,15 @@ export function instantiateLayout(layout: Slide): Slide {
  *
  * A layout is a SLIDE: it carries its own background, and its ink was chosen
  * to read ON that background. The generate flow puts a layout on a slide whose
- * background is the chosen theme instead — ink #0A111E, dusk #150F24, paper
- * #F7F2E8 — and leaves the elements alone, so the layout's ink stops being
- * ink on that ground:
+ * background is the chosen theme's surface instead — brand / night #16273E,
+ * aurora #1c5bab — and leaves the elements alone, so the layout's ink stops
+ * being ink on that ground:
  *
  *   · layout-title's title keeps BRAND.ink #1E293B, which measures 1.29:1
- *     against #0A111E. Invisible.
- *   · layout-section's title keeps #FFFFFF, which is invisible on the paper
- *     theme's #F7F2E8.
- *   · the three-card layout's panels keep #F3F0EA — white slabs at 16.6:1 on
+ *     against #16273E. Invisible.
+ *   · layout-section's title keeps #FFFFFF, which is invisible on a light
+ *     surface.
+ *   · the three-card layout's panels keep #EEF3FB — white slabs at 16.6:1 on
  *     a dark deck.
  *
  * So each of those colours is classified ONCE (a tier) and each surface has
@@ -1279,7 +1287,7 @@ const LAYOUT_TIERS: Record<string, SurfaceTier> = {
   '#45566B': 'muted',   // the subtitle ink
   '#586A80': 'muted',   // the body and attribution ink
   '#8A98AB': 'muted',   // the image placeholder ink
-  '#F3F0EA': 'panel',   // the card backdrop
+  '#EEF3FB': 'panel',   // the card backdrop
 }
 
 /** What the muted tier and the panel tier wear on a DARK surface. The ink tier

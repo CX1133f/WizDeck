@@ -6,22 +6,20 @@
 
 import type { Store } from '../store'
 import {
-  FORMAT_VERSION,
   MEDIA_EMBED_BUDGET,
   applyChartPalette, applyLayout, builtinLayouts, defaultChart, defaultCode, defaultImage, defaultMedia, defaultShape, defaultTable, defaultText,
   instantiateLayout, isLightBg, layoutElementIds, newDocId, parseDoc, readableInk, syncLinkedChart, uid,
   paginates, inLinearFlow,
   type ChartElement, type ShapeKind, type Slide, type SlideElement, type TableElement } from '../model'
-import { THEME_CHOICES, setTheme, themeChoice } from '../../../kernel/src/theme.ts'
 import { ENDPOINTS } from '../../../kernel/src/endpoints.ts'
 import { serverStatus, importPptxFile, exportPptxDoc, compileContractSvgs, exportHtmlDoc, downloadBlob, pickPptxFile } from '../api'
 import { showStartScreen, rememberLastSession, lastSession } from '../startscreen'
 import { createWizard, type WizardApplyMeta } from '../genwizard'
+import { openAiSettingsDialog } from '../aisettings'
 import { setServerDeckId, openServerDeck, scheduleServerSync } from '../serverdoc'
 import { docToContractSvgs } from '../svgexport'
-import { brandLogoImg, brandMarkSvg } from '../brand'
-import type { InPlaceOutcome } from '../update'
-import { APP_VERSION, applyUpdate, applyUpdateInPlace, autoCheckEnabled, canUpdateInPlace, checkForUpdates, compareVersions, offlineEnabled, sandboxed, setAutoCheck, setOffline } from '../update'
+import { brandMarkSvg } from '../brand'
+import { offlineEnabled, sandboxed } from '../update'
 import { CHART_PRESETS } from '../charts'
 import { cssColor, renderSlide, renderThumbnail } from '../render'
 import { openExportImagesDialog } from './exportimages'
@@ -33,7 +31,7 @@ import { startPresentation } from '../present'
 // serializeFile (plain output) is deliberately NOT imported here: every path
 // in this file writes a real file for a person, so all of them must inherit an
 // active password. serializeAuto is the only encryption-aware serializer.
-import { adoptFileHandle, canWriteInPlace, currentFileName, fileBase, hasFileHandle, hostCan, isBodySealed, isEncryptionActive, openedFileName, saveFile, serializeAuto, setEncryptionPassword, suggestedFileName, writeUpdatedFile, writeUpdatedFileAs } from '../save'
+import { adoptFileHandle, canWriteInPlace, currentFileName, fileBase, hasFileHandle, hostCan, isBodySealed, isEncryptionActive, openedFileName, saveFile, serializeAuto, setEncryptionPassword, suggestedFileName, writeUpdatedFile } from '../save'
 import { createSaveQueue, saveRevision } from '../saving'
 import type { SaveQueue } from '../../../kernel/src/savequeue.ts'
 import { noteSavedFromWeb } from './returngate'
@@ -44,23 +42,20 @@ import { openSpeakerWindow, speakerIdleBody, speakerWindow } from '../screens'
 import { neutralWindowTitle, speakerWindowTitle, titleSealed } from '../wintitle'
 import { routeAllConnectors } from '../connectors'
 import { ICONS } from '../icons'
-import { t, setLocale, locale, localeChoices, LOCALE_CHOICES, applyDirection, isRtl } from '../i18n'
+import { t, isRtl } from '../i18n'
 import { stepOf } from '../steps'
-import { availablePacks, fetchPack, markFileSaved, packCoverage, packsInFile, stageForFile, unstageFromFile } from '../packs'
+import { markFileSaved } from '../packs'
 import { injectFonts } from '../fonts'
 import { appConfig } from '../../../kernel/src/app.ts'
-import { disconnectOnline, joinFromDoc, mintCollab, mintInvite, mintRoomKey, onlineTransport, rotateKeys, sharingOn, startSharing, stopSharing } from '../sync/online'
-import { readerCopy, inviteCopy } from '../share'
+import { joinFromDoc, mintCollab, mintInvite, mintRoomKey, onlineTransport, sharingOn, startSharing } from '../sync/online'
 import { projectDoc, projectOp, type AudienceTicket } from '../audience'
 import { stripEmbeddedEnvelopes } from '../envelope'
 import { compactJson } from '../compact'
 import { parseDocInputReport } from '../compactload'
 import { gateRestored, guardOpenedDoc } from '../restoregate'
 import { lsGet, lsJson, lsSet } from '../../../kernel/src/storage.ts'
-import { shrinkImageFile, shrinkEnabled, setShrinkEnabled, shrinkNote, fmtBytes, type ShrinkResult } from './shrink'
+import { shrinkImageFile, shrinkNote, type ShrinkResult } from './shrink'
 import { deletePlan, expand, moveBlock, parents as selParents, range as selRange, toggle as selToggle } from './slidesel'
-import { dryRun, applyCompress, type DryRun } from './compressdeck'
-import { createDialog } from '../../../kernel/src/ui/dialog.ts'
 import '../../../kernel/src/ui/dialog.css'
 import { PresenceToasts } from './presencetoasts'
 
@@ -69,14 +64,6 @@ const i18nT = t
 /** Per-BROWSER, not per-deck: whether the "this browser can't rewrite files"
  *  notice has been acknowledged. It is a property of the browser. */
 const SAVE_NOTICE_KEY = 'wizdeck-save-notice'
-
-/** sessionStorage: set just before the post-update reload, read once by the
- *  version that boots next. Deliberately NOT localStorage — see
- *  noticeIfJustUpdated. */
-const JUST_UPDATED_KEY = 'wizdeck-just-updated'
-
-/** Show the language search once the available list outgrows a glance. */
-const SEARCH_FROM = 8
 
 /** How long a finger must rest before a press becomes a menu. 500ms is what
  *  iOS itself uses for the callout, so it matches the muscle memory already on
@@ -175,15 +162,9 @@ export class Editor {
   /** The slide the list last scrolled into view (highlightSidebar). */
   private thumbRevealed = -1
   private presenting = false
-  private updatesB!: HTMLElement
   private avatarsBox!: HTMLElement
-  private shareB!: HTMLElement
-  private shareWrap!: HTMLElement
   /** the popover's "pictures still uploading" poll — runs only while it is open */
-  private uploadPoll: number | null = null
   private session: import('../sync/session').SyncSession | null = null
-  private updateFound: string | null = null
-  private lastAutoCheck: import('../update').UpdateCheck | null = null
   /** side panel widths (px) — user-resizable, persisted per browser */
   private panelW = { left: 188, right: 236 }
 
@@ -249,7 +230,6 @@ export class Editor {
     session.onPeers(() => {
       this.renderAvatars()
       this.canvas.setRemotePeers(session.peers())
-      if (this.shareWrap.classList.contains('open')) this.renderSharePanel()
       toasts.update(session.peers())
     })
     // the relay refused something (too big, room full, throttled) — the user
@@ -279,24 +259,7 @@ export class Editor {
     if (sandboxed()) return
     if (sharingOn(this.store) && this.session.shareEligible() && !onlineTransport()) {
       joinFromDoc(this.session, this.store)
-      this.wireOnlineStatus()
     }
-  }
-
-  private wireOnlineStatus() {
-    const tr = onlineTransport()
-    if (!tr) {
-      this.shareB.classList.remove('ed-btn-live', 'ed-btn-connecting')
-      this.shareB.title = t('Not sharing yet — click to start a live session')
-      return
-    }
-    tr.onStatus = () => this.wireOnlineStatus()
-    this.shareB.classList.toggle('ed-btn-live', tr.status === 'open')
-    this.shareB.classList.toggle('ed-btn-connecting', tr.status !== 'open')
-    this.shareB.title = tr.status === 'open'
-      ? t('Live — this deck is being shared')
-      : t('Connecting to the live session…')
-    if (this.shareWrap.classList.contains('open')) this.renderSharePanel()
   }
 
   private renderAvatars() {
@@ -327,14 +290,10 @@ export class Editor {
     }
     const extra = peers.length - MAX
     if (extra > 0) {
-      const more = document.createElement('button')
+      const more = document.createElement('span')
       more.className = 'ed-avatar ed-avatar-more'
       more.textContent = `+${extra}`
-      more.title = t('{n} more — click to see everyone', { n: extra })
-      more.addEventListener('click', () => {
-        this.shareWrap.classList.add('open')
-        this.renderSharePanel()
-      })
+      more.title = t('{n} more in this room', { n: extra })
       this.avatarsBox.appendChild(more)
     }
   }
@@ -355,17 +314,12 @@ export class Editor {
 
     // topbar
     const bar = div('ed-topbar')
-    // A real button: it opens About, so it takes focus, answers Enter/Space and
-    // has a name a screen reader can read (the visible word is hidden at the
-    // tight tier and on phones, leaving only the mark).
-    const logo = document.createElement('button')
-    logo.type = 'button'
+    // 标志是品牌标记，不是按钮：以前点它会弹「关于」，那在桌面应用里成立，
+    // 在一个嵌进宿主的编辑器里读起来像 bug。现在它是惰性的，关于面板连同
+    // 它承载的东西（版本、更新、离线、压缩图片、外观、文档属性）一起删掉了。
+    const logo = document.createElement('span')
     logo.className = 'ed-logo'
-    logo.setAttribute('aria-label', t('About wizdeck/slides — version, updates, licenses'))
-    logo.innerHTML =
-      brandMarkSvg(24) + ` <b>WizDeck</b>`
-    logo.title = t('About wizdeck/slides — version, updates, licenses')
-    logo.addEventListener('click', () => this.openAbout())
+    logo.innerHTML = brandMarkSvg(24) + ' <b>WizDeck</b>'
     const title = document.createElement('input')
     title.className = 'ed-title'
     title.title = t('Deck title — shown in the tab, on {{title}} fields, and as the suggested file name')
@@ -415,39 +369,14 @@ export class Editor {
       btn(ICONS.code, t('Code'), () => this.canvas.insert(defaultCode({ color: readableInk(this.store.slide.background) }), true),
         t('Add a code snippet')),
     )
-    const commentB = btn(ICONS.comment, t('Comment'), () => this.canvas.toggleCommentMode(),
-      t('Comment (C) — click an element or a spot on the slide'))
-    insert.appendChild(commentB)
 
     const actions = div('ed-group ed-group-right')
-    // the update chip sits beside the wordmark and exists ONLY when an
-    // update is available (manual checks live in the About dialog)
-    this.updatesB = btn(ICONS.sync, '', () => this.openAbout(true), t('Check for updates'))
-    this.updatesB.style.display = 'none'
-    setTimeout(async () => {
-      // an embedded view (Teams, SharePoint) blocks every connection and its
-      // preview pane treats a reported refusal as fatal: no request at all
-      if (!autoCheckEnabled() || offlineEnabled() || sandboxed()) return
-      const r = await checkForUpdates()
-      this.lastAutoCheck = r
-      if (r.status === 'update') {
-        this.updateFound = r.release.version
-        this.updatesB.style.display = ''
-        this.updatesB.classList.add('ed-btn-update')
-        this.updatesB.innerHTML = `${ICONS.sync}<span>v${r.release.version}</span>`
-        this.updatesB.title = t('Version {v} is available — click to update', { v: r.release.version })
-        this.toast(t('Update available: v{v} — click the peach button to update', { v: r.release.version }))
-      } else if (r.status === 'current') {
-        this.toast(t('Up to date — v{v}', { v: APP_VERSION }))
-      }
-    }, 1500)
     const undoB = btn(ICONS.undo, '', () => this.store.undo(), t('Undo (⌘Z)'))
     const redoB = btn(ICONS.redo, '', () => this.store.redo(), t('Redo (⇧⌘Z)'))
     const saveB = btn(ICONS.save, t('Save'), () => this.save(false), canWriteInPlace()
       ? t('Save — rewrite this file in place (⌘S)')
       : t('Save — download an updated copy (⌘S). This browser can’t rewrite the open file.'))
     saveB.appendChild(this.dirtyDot) // the amber unsaved-changes dot lives ON Save
-    const pdfB = btn(ICONS.pdf, '', () => this.exportPdf(), t('Export PDF (print)'))
     const helpB = btn('<b class="ed-help-q">?</b>', '', () => this.openHelp(), t('Shortcuts & tips (?)'))
     helpB.classList.add('ed-btn-help')
     this.avatarsBox = div('ed-avatars')
@@ -458,14 +387,12 @@ export class Editor {
     history.append(undoB, redoB)
     const saveGroup = div('ed-split')
     saveGroup.append(saveB, this.saveDropdown())
-    const shareD = this.shareDropdown()
-    const langD = this.languageDropdown()
-    actions.append(pdfB, this.avatarsBox, shareD, saveGroup, langD, helpB)
+    actions.append(this.avatarsBox, saveGroup, helpB)
 
     // Phone chrome: two menus that stay EMPTY on a wide screen. Nothing is
     // duplicated — applyPhoneChrome moves the real buttons in and out, so every
-    // listener, tooltip and live reference (dirtyDot, updatesB, the comment
-    // button's armed state) keeps working wherever the button currently sits.
+    // listener, tooltip and live reference (dirtyDot) keeps working wherever
+    // the button currently sits.
     const insertMenu = div('ed-menu')
     const insertD = div('ed-dropdown ed-phone-only')
     insertD.append(
@@ -499,12 +426,12 @@ export class Editor {
     this.phoneChrome = {
       insertD, insertMenu, moreD, moreMenu, slidesB, formatB, insert, actions, history,
       // order matters: this is the order they appear in the ⋯ menu
-      demote: [redoB, commentB, pdfB, shareD, langD, helpB],
+      demote: [redoB, helpB],
       // filled in once the bar is fully assembled (formatB lands last)
       authored: new Map(), homeOf: new Map(),
     }
 
-    bar.append(logo, this.updatesB, title, this.fileChip, phoneTools, insert, actions, moreD)
+    bar.append(logo, title, this.fileChip, phoneTools, insert, actions, moreD)
 
     // main area
     const main = div('ed-main')
@@ -622,7 +549,6 @@ export class Editor {
     this.wireDrawerDismiss()
     this.restorePanelWidths()
     this.canvas = new SlideCanvas(canvasWrap, this.store)
-    this.canvas.onCommentModeChange = (on) => commentB.classList.toggle('ed-btn-armed', on)
     this.canvas.onSlideNav = (dir) => this.store.goToLinear(dir)
     this.panel = new PropsPanel(this.props, this.store)
     this.panel.onListIndent = (dir) => { this.canvas.indentList(dir) }
@@ -1034,7 +960,11 @@ export class Editor {
       item(ICONS.code, t('Replace from JSON…'),
         t('Paste edited document JSON to replace this deck’s content — ⌘Z undoes.'),
         () => this.openReplaceJson())
-      /* 生成：材料 → 摘要 + 大纲（可改）→ 课件。密钥在后端，页面从没见过它。 */
+      /* 模型配置：密钥只发给同源后端；页面不保存它。 */
+      item(ICONS.key, t('Model settings'),
+        t('Configure the OpenAI-compatible endpoint, model and API key. The key is sent to this server and is not returned to the page.'),
+        () => void this.openAiSettings())
+      /* 生成：材料 → 摘要 + 大纲（可改）→ 原生 .pptx → 可编辑稿。 */
       item(ICONS.plus, t('Generate presentation…'),
         t('Give it material or a topic: the server summarises it into an editable outline, then writes the deck into built-in layouts — edit it here, or export a native .pptx.'),
         () => void this.openGenerateDialog())
@@ -1108,19 +1038,6 @@ export class Editor {
     }, 'slides')
   }
 
-  /** A sealed hand-out: present-only player file, no editor, no live session. */
-  private async savePresentationPackage() {
-    const clone = JSON.parse(JSON.stringify(this.store.doc)) as import('../model').WizDeckDoc
-    clone.readonly = true
-    stripCollabSecrets(clone) // a sealed package must not join (or leak) the live room
-    try {
-      const ok = await writeUpdatedFileAs(await serializeAuto(clone), clone, { suffix: 'presentonly' })
-      if (ok) this.toast(t('Presentation package saved — it opens straight into the show'))
-    } catch {
-      this.toast(t('Saving failed'))
-    }
-  }
-
   /**
    * The audience TICKET for live broadcast — minted once per deck, reused for
    * every show, replaced only by "Issue new tickets". An audience member is a
@@ -1137,100 +1054,6 @@ export class Editor {
     const ticket: AudienceTicket = { invite: { ...invite, role: 'audience' }, key: mintRoomKey() }
     this.store.commit(() => { this.store.doc.collab!.audience = ticket })
     return ticket
-  }
-
-  /** A live broadcast hand-out: opens straight into the show and follows the
-   *  presenter while they are live. Built by the audience PROJECTION
-   *  (src/audience.ts) — the same function that builds the join snapshot the
-   *  relay serves — so it never carries speaker notes, comments, the room key
-   *  or any private half; blobs are inlined because a show-key copy cannot
-   *  open room-key blobs. Between shows it is a plain, working deck. */
-  private async saveAudienceCopy() {
-    await this.goLive()
-    const ticket = await this.audienceTicket()
-    if (!ticket) {
-      this.toast(t('Only the deck owner can issue audience tickets'))
-      return
-    }
-    this.canvas.commitTextEdit()
-    const { doc: copy, missingAssets } = projectDoc(this.store.doc, ticket)
-    copy.docId = this.store.doc.docId // same document: the audience follows THIS deck
-    if (missingAssets.length) this.toast(t('Some offloaded images are not on this machine yet and will be missing from the copy'))
-    try {
-      // serializeAuto, like every other copy written for a person: an active
-      // password reaches the file. A viewer of an encrypted deck needs the
-      // password, which is what encrypting the deck meant.
-      const ok = await writeUpdatedFileAs(await serializeAuto(copy), copy, { suffix: 'audience', keepHandle: false })
-      if (ok) this.toast(t('Audience copy saved — it opens into the show and follows you while you are live'))
-    } catch {
-      this.toast(t('Saving failed'))
-    }
-  }
-
-  /** Re-mint the audience ticket. Every audience copy handed out so far is
-   *  dead from this moment — cryptographically (a new show key; nothing is
-   *  ever encrypted under the old one again) and at the door (the old invite
-   *  is revoked at the relay). A recurring class's handouts included: say so. */
-  private async issueNewTickets() {
-    const c = this.store.doc.collab
-    if (!(c?.v === 2 && c.ownerPriv && c.owner)) {
-      this.toast(t('Only the deck owner can issue audience tickets'))
-      return
-    }
-    const old = c.audience
-    if (!old) { this.toast(t('No audience tickets have been issued for this deck')); return }
-    if (!confirm(t('Issue new tickets? Every audience copy saved so far will stop working, including ones you handed out for a recurring session.'))) return
-    const tr = onlineTransport()
-    if (tr) await tr.revokeKey(old.invite.pub, c.owner, c.ownerPriv) // defence in depth behind the key change
-    this.store.commit(() => { delete this.store.doc.collab!.audience })
-    const fresh = await this.audienceTicket()
-    if (fresh) this.toast(t('New tickets issued — save a new audience copy to hand out'))
-  }
-
-  /** A live viewer: follows the shared session read-only. Keeps the room + read
-   *  key + writer PUBKEY (so the relay knows the room's writer) but drops the
-   *  writer PRIVATE key — the relay then rejects any op it tries to send. */
-  private async saveReaderCopy() {
-    await this.goLive() // a viewer copy follows the live session — make sure there is one
-    const c = this.store.doc.collab
-    if (!c?.room || !c.key) {
-      this.toast(t('This deck has no live session to follow'))
-      return
-    }
-    const clone = readerCopy(this.store.doc)
-    try {
-      const ok = await writeUpdatedFileAs(await serializeAuto(clone), clone, { suffix: 'viewonly' })
-      if (ok) this.toast(t('Read-only copy saved — it follows the live session, view only'))
-    } catch {
-      this.toast(t('Saving failed'))
-    }
-  }
-
-  /** v2 share-with-edit-access: the copy carries an owner-signed INVITE (a
-   *  delegation keypair) instead of the owner's private key. Every device that
-   *  opens it mints its OWN member key and joins via the owner→invite→member
-   *  chain — so the owner can later revoke this invite (cutting off every copy
-   *  descended from it) or a single member key, without re-keying the room. */
-  private async saveEditorCopy() {
-    await this.goLive()
-    const c = this.store.doc.collab
-    if (!(c?.room && c.key && c.v === 2 && c.ownerPriv)) {
-      this.toast(t('Only the deck owner can mint editor invites'))
-      return
-    }
-    this.canvas.commitTextEdit()
-    this.session?.stampInto(this.store.doc) // copies rejoin as true forks
-    // The invite is the only private material an editor copy may carry: the kernel
-    // allowlist (share.ts inviteCopy) drops every private half AND a legacy
-    // writerPriv, then attaches a FRESH owner-signed invite and takes the role from
-    // it — a v2 room is verified through the owner→invite→member chain.
-    const clone = await inviteCopy(this.store.doc, c.ownerPriv)
-    try {
-      const ok = await writeUpdatedFileAs(await serializeAuto(clone), clone, { suffix: 'invite' })
-      if (ok) this.toast(t('Editor copy saved — recipients join live with edit access'))
-    } catch {
-      this.toast(t('Saving failed'))
-    }
   }
 
   /**
@@ -1339,9 +1162,17 @@ export class Editor {
        这份关联就自动失效，见 serverdoc.ts。） */
     setServerDeckId(meta.id, parsed.doc.docId)
     void rememberLastSession(this.store.doc)
-    this.toast(notes
-      ? t('Generated {n} slides · {m} layout notes — see console', { n: String(meta.slides), m: String(notes) })
-      : t('Generated {n} slides — ⌘Z undoes', { n: String(meta.slides) }))
+    if (meta.native) {
+      const kb = Math.max(1, Math.round(meta.native.bytes / 1024))
+      this.toast(t('原生 PPT 已生成（{size} KB）· {n} 页已渲染为可编辑稿', {
+        size: String(kb),
+        n: String(meta.slides),
+      }))
+    } else {
+      this.toast(notes
+        ? t('Generated {n} slides · {m} layout notes — see console', { n: String(meta.slides), m: String(notes) })
+        : t('Generated {n} slides — ⌘Z undoes', { n: String(meta.slides) }))
+    }
     return true
   }
 
@@ -1375,21 +1206,36 @@ export class Editor {
     return true
   }
 
+  /** ⋯ → Model settings…：网页里改模型，不用重启服务。 */
+  private async openAiSettings() {
+    const saved = await openAiSettingsDialog()
+    if (!saved) return
+    if (saved.source === 'web') this.toast(t('模型配置已保存'))
+    else this.toast(t('已清除网页模型配置'))
+    void serverStatus(true)
+  }
+
   /**
    * ⋯ → Generate presentation…：与服务端「两阶段」同一个组件。
    *
-   * 首屏的生成工位与这里共用 genwizard.ts，所以「材料 → 大纲 → 课件」只有一份
-   * 实现。成稿直接落进当前编辑器，⌘Z 可以整份退回。
+   * 首屏的生成工位与这里共用 genwizard.ts，所以「材料 → 大纲 → 原生 PPT →
+   * 可编辑稿」只有一份实现。成稿直接落进当前编辑器，⌘Z 可以整份退回。
    */
   private async openGenerateDialog() {
-    const status = await serverStatus()
+    let status = await serverStatus()
     if (!status.ok) {
       this.toast(t('生成需要后端服务：在项目目录运行 npm start'))
       return
     }
     if (!status.canGenerate) {
-      this.toast(t('后端还没有配置模型：设置 WIZDECK_AI_BASE_URL / WIZDECK_AI_API_KEY / WIZDECK_AI_MODEL 后重启服务'))
-      return
+      /* 没配模型时先把配置框打开：用户不该为了填一个 key 去翻环境变量。 */
+      const saved = await openAiSettingsDialog()
+      if (!saved) return
+      status = await serverStatus(true)
+      if (!status.canGenerate) {
+        this.toast(status.reason || t('模型还没有配置好'))
+        return
+      }
     }
     const dlg = document.createElement('dialog')
     dlg.className = 'ed-gendialog ed-gendialog-wide'
@@ -1403,6 +1249,10 @@ export class Editor {
         const ok = this.applyGeneratedDeck(doc, meta)
         if (ok) { dlg.close(); dlg.remove() }
         return ok
+      },
+      configureAi: async () => {
+        const saved = await openAiSettingsDialog()
+        return saved ? serverStatus(true) : null
       },
     }, status)
     host.appendChild(wizard.el)
@@ -1603,258 +1453,6 @@ export class Editor {
     void this.save(true)
   }
 
-  private async saveAsTemplate() {
-    const clone = JSON.parse(JSON.stringify(this.store.doc)) as import('../model').WizDeckDoc
-    clone.template = true
-    stripCollabSecrets(clone) // instances mint their own credentials
-    delete (clone as { docId?: string }).docId
-    try {
-      // serializeAuto, never serializeFile: a template is the copy people hand
-      // around, and a password-protected deck saved as one wrote its body in
-      // PLAINTEXT while the preview veto still made the file thumbnail as
-      // locked — it looked protected and was readable in any text editor.
-      const ok = await writeUpdatedFileAs(await serializeAuto(clone), clone, { suffix: 'template' })
-      if (ok) this.toast(t('Template saved — every open of it starts a fresh deck'))
-    } catch (err) {
-      console.error(err)
-      this.toast(t('Save failed — see console'))
-    }
-  }
-
-  // --- live-collaboration Share popover ------------------------------------
-
-  private shareDropdown(): HTMLElement {
-    const wrap = div('ed-dropdown')
-    this.shareWrap = wrap
-    this.shareB = btn(ICONS.share, t('Share'), () => {
-      wrap.classList.toggle('open')
-      if (wrap.classList.contains('open')) this.renderSharePanel()
-    }, t('Share — invite people to edit, send view-only copies, see who’s here'))
-    // stable hook for the status dot (grey dormant / amber connecting / green live)
-    this.shareB.classList.add('ed-btn-share')
-    this.shareB.title = t('Not sharing yet — click to start a live session')
-    const panel = div('ed-menu ed-share-pop')
-    wrap.append(this.shareB, panel)
-    document.addEventListener('pointerdown', (ev) => {
-      if (!wrap.contains(ev.target as Node)) wrap.classList.remove('open')
-    }, { signal: this.buildScope.signal })
-    return wrap
-  }
-
-  private renderSharePanel() {
-    const panel = this.shareWrap.querySelector<HTMLElement>('.ed-share-pop')!
-    panel.innerHTML = ''
-    const note = (txt: string, cls = 'ed-share-note') => {
-      const e = div(cls)
-      e.textContent = txt
-      panel.appendChild(e)
-      return e
-    }
-    // plain menu rows, as in Save as — the section heading and the icons mark
-    // them as commands; boxing each one only made the panel busier
-    const action = (icon: string, label: string, onClick: () => void, title = '') => {
-      const b = document.createElement('button')
-      b.className = 'ed-btn ed-share-btn'
-      if (icon) b.innerHTML = icon
-      b.appendChild(menuLabel(label, title, b))
-      b.addEventListener('click', onClick)
-      panel.appendChild(b)
-      return b
-    }
-    // your display name — self-managed, stored in this browser only, shown
-    // to collaborators via presence (shared with the comments feature)
-    const nameRow = div('ed-share-name')
-    const nameLabel = document.createElement('label')
-    nameLabel.textContent = t('Your name')
-    nameRow.title = t('Shown next to your cursor and in the People list — stored only in this browser.')
-    const nameInput = document.createElement('input')
-    nameInput.type = 'text'
-    nameInput.placeholder = t('Guest')
-    try {
-      nameInput.value = lsGet('wizdeck-author') ?? ''
-    } catch {
-      /* storage unavailable */
-    }
-    nameInput.addEventListener('change', () => {
-      try {
-        lsSet('wizdeck-author', nameInput.value.trim())
-      } catch {
-        /* storage unavailable */
-      }
-      this.session?.hello() // push the new name to peers right away
-    })
-    nameRow.append(nameLabel, nameInput)
-    panel.appendChild(nameRow)
-
-    // People: colored dot, key-bound name, role, slide; click follows. The
-    // OWNER (v2) also gets a Remove button per member — a signed revocation of
-    // that device's key: the relay drops its writes and refuses its reconnects,
-    // nobody else is disturbed (see docs/collab-design.md roadmap).
-    const peers = this.session?.peers() ?? []
-    const cme = this.store.doc.collab
-    const iAmOwner = !!(cme?.v === 2 && cme.ownerPriv && cme.owner)
-    const roleLabel = (r?: string) => r === 'owner' ? t('Owner') : r === 'viewer' ? t('Viewer') : r === 'editor' ? t('Editor') : ''
-    // short, readable key fingerprint — the same rendering everywhere, so two
-    // people can compare codes over a call to verify an identity out-of-band
-    const fp = (pub?: string) => pub ? pub.slice(0, 4) + '·' + pub.slice(4, 8) + '·' + pub.slice(8, 12) : ''
-    // YOUR identity on this device: which key this copy signs with + its role.
-    // Per-device by design — the same person on another machine is a separate
-    // key (and roster entry) the owner can admit or remove independently.
-    if (cme) {
-      let myPub: string | undefined
-      let myRole: 'owner' | 'editor' | 'viewer' | undefined
-      if (!canWriteDeck(cme)) myRole = 'viewer'
-      else if (cme.v === 2 && cme.ownerPriv) { myRole = 'owner'; myPub = cme.owner }
-      else if (cme.v === 2 && cme.invite) {
-        myRole = 'editor'
-        myPub = lsJson<{ pub?: string } | null>(`wizdeck-member-${this.store.doc.docId}`, null)?.pub
-      } else if (cme.writerPriv) { myRole = 'editor'; myPub = cme.writerPub }
-      if (myRole) {
-        const label = div('ed-share-label')
-        label.textContent = t('People')
-        panel.appendChild(label)
-        const me = div('ed-share-peer ed-share-me')
-        const who = document.createElement('span')
-        who.className = 'who'
-        let myName = t('Guest')
-        myName = lsGet('wizdeck-author') || myName
-        who.textContent = `${myName} (${t('you')})`
-        const where = document.createElement('span')
-        where.className = 'where'
-        where.textContent = [roleLabel(myRole), fp(myPub)].filter(Boolean).join(' · ')
-        me.title = myPub
-          ? t('Your key on THIS device: {fp}. Another device counts as a new person until the owner removes it.', { fp: fp(myPub) })
-          : t('View-only copy — it holds no signing key.')
-        me.append(who, where)
-        panel.appendChild(me)
-      }
-    }
-    if (peers.length) {
-      const list = div('ed-share-peers')
-      for (const peer of peers) {
-        const row = document.createElement('button')
-        row.className = 'ed-share-peer'
-        const dot = document.createElement('span')
-        dot.className = 'dot'
-        dot.style.background = cssColor(peer.color, '#888')
-        const who = document.createElement('span')
-        who.className = 'who'
-        who.textContent = peer.editing ? `${peer.name} ✏️` : peer.name
-        // a pub-carrying peer's name is bound to its signing key, not just typed
-        if (peer.pub) who.title = t('Key-verified identity') + ` · ${fp(peer.pub)}`
-        const where = document.createElement('span')
-        where.className = 'where'
-        const idx = this.store.doc.slides.findIndex((s) => s.id === peer.slide)
-        where.textContent = [roleLabel(peer.role), idx >= 0 ? t('slide {n}', { n: idx + 1 }) : ''].filter(Boolean).join(' · ')
-        row.append(dot, who, where)
-        row.title = t('{name} — on slide {n} (click to follow)', { name: peer.name, n: idx + 1 })
-        row.addEventListener('click', () => {
-          if (idx >= 0) this.store.goTo(idx)
-        })
-        if (iAmOwner && peer.pub && peer.pub !== cme!.owner) {
-          const kick = document.createElement('span')
-          kick.className = 'kick'
-          kick.textContent = '✕'
-          kick.title = t('Remove {name} — revokes this device’s access; everyone else is unaffected', { name: peer.name })
-          kick.addEventListener('click', async (ev) => {
-            ev.stopPropagation()
-            if (!confirm(t('Remove {name} from this deck? Their copy drops to read-only.', { name: peer.name }))) return
-            const tr = onlineTransport()
-            const ok = tr && (await tr.revokeKey(peer.pub!, cme!.owner!, cme!.ownerPriv!))
-            this.toast(ok ? t('{name} was removed', { name: peer.name }) : t('Couldn’t reach the live session'))
-          })
-          row.appendChild(kick)
-        }
-        list.appendChild(row)
-      }
-      panel.appendChild(list)
-    }
-
-    if (offlineEnabled()) {
-      note(t('Offline mode is on — nothing leaves this computer.'))
-      note(t('Tabs on this machine still sync; turn offline mode off in the About dialog to collaborate online.'))
-      return
-    }
-
-    // status line: one glance = am I live, with how many people
-    const tr = onlineTransport()
-    const on = sharingOn(this.store) && !!tr
-    const status = note('', 'ed-share-status')
-    // pictures still uploading (inline assets over the blob threshold with no
-    // ref yet): polled once a second ONLY while the popover is open — the
-    // interval stops itself the moment the wrap is closed. Hidden at 0.
-    if (this.uploadPoll !== null) { clearInterval(this.uploadPoll); this.uploadPoll = null }
-    if (on && this.session) {
-      const uploading = note('', 'ed-share-uploading')
-      uploading.hidden = true
-      const tick = () => {
-        if (!this.shareWrap.classList.contains('open')) { if (this.uploadPoll !== null) clearInterval(this.uploadPoll); this.uploadPoll = null; return }
-        const k = this.session?.pendingBlobUploads() ?? 0
-        uploading.hidden = k === 0
-        uploading.textContent = k === 1 ? t('1 picture still uploading…') : t('{n} pictures still uploading…', { n: k })
-      }
-      tick()
-      this.uploadPoll = window.setInterval(tick, 1000)
-    }
-    if (on) {
-      const n = (this.session?.peers().length ?? 0) + 1
-      status.textContent = tr!.status === 'open'
-        ? `● ${t('Live')} — ${t('{n} connected', { n })}`
-        : `● ${t('Connecting…')}`
-      status.classList.toggle('ok', tr!.status === 'open')
-    } else {
-      status.textContent = `○ ${t('Not live — turns on when you share')}`
-    }
-
-    // SHARE ACTIONS — sharing IS files: each button saves a copy to send, and
-    // turns the live session on. Labels stay short; the tooltips explain.
-    const canWrite = !!cme && canWriteDeck(cme)
-    if (canWrite) {
-      const label = div('ed-share-label')
-      label.textContent = t('Share a copy')
-      panel.appendChild(label)
-      action(ICONS.share, t('Invite to edit…'), () => void this.inviteToEdit(),
-        t('Saves a copy to send. Whoever opens it edits this deck live with you (end-to-end encrypted); you stay the owner and can remove them from the People list.'))
-      action(ICONS.eye, t('View-only copy…'), () => void this.saveReaderCopy(),
-        t('A live viewer: follows every edit as it happens but can never change the deck — the relay enforces it.'))
-      action(ICONS.slideshow, t('Present-only file…'), () => void this.savePresentationPackage(),
-        t('A sealed hand-out that opens straight into the show — no editor, no live connection.'))
-      action(ICONS.broadcast, t('Audience copy…'), () => void this.saveAudienceCopy(),
-        t('A hand-out for a live show: opens into the presentation and follows your slides while you are live. Never carries your speaker notes or comments.'))
-      if (this.store.doc.collab?.audience) {
-        action(ICONS.broadcast, t('Issue new tickets…'), () => void this.issueNewTickets(),
-          t('Replaces the audience tickets: every audience copy saved so far stops working.'))
-      }
-      action(ICONS.template, t('Template…'), () => void this.saveAsTemplate(),
-        t('A reusable starter: everyone who opens it gets their own fresh, independent deck.'))
-    } else {
-      note(t('This is a view-only copy — it follows the live session but can’t change the deck.'))
-    }
-
-    // advanced session controls, deliberately quiet at the bottom
-    if (canWrite) {
-      panel.appendChild(div('ed-share-sep'))
-      if (on) {
-        action(ICONS.stop, t('Stop sharing'), () => {
-          if (!this.session) return
-          stopSharing(this.session, this.store)
-          this.wireOnlineStatus()
-          this.renderSharePanel()
-        }, t('Disconnect this deck from the live session. Copies keep their last state and can rejoin if you go live again.'))
-      } else {
-        action(ICONS.live, t('Go live'), () => void this.goLive().then(() => this.renderSharePanel()),
-          t('Connect to the live session without saving a new copy — copies you sent earlier will meet you there.'))
-      }
-      action(ICONS.key, t('Reset access…'), async () => {
-        if (!this.session) return
-        if (!confirm(t('Reset access? Every copy you’ve sent stops syncing; only copies saved after this can join.'))) return
-        await rotateKeys(this.session, this.store)
-        this.toast(t('Access reset — only copies saved from now on can join'))
-        this.renderSharePanel()
-      }, t('Mints brand-new keys. Every previously sent copy stops syncing for good; share fresh copies afterwards.'))
-    }
-  }
-
   /** Turn the live session on (idempotent). Sharing a copy calls this first, so
    *  "share" is one action for users — no separate start-a-session step. */
   private async goLive() {
@@ -1864,225 +1462,6 @@ export class Editor {
     if (this.store.doc.collab?.role === 'audience') return
     this.session.enableSharing()
     await startSharing(this.session, this.store)
-    this.wireOnlineStatus()
-  }
-
-  /** "Invite to edit": ONE button for every copy type. v2 owners mint a
-   *  revocable invite; legacy decks and member copies pass their own
-   *  capability along (a copy of the file IS the invite there). */
-  private async inviteToEdit() {
-    await this.goLive()
-    const c = this.store.doc.collab
-    if (c?.v === 2 && c.ownerPriv) return this.saveEditorCopy()
-    await this.save(true)
-  }
-
-  /**
-   * Languages dialog, organised by WHERE a language lives — because that is
-   * the only thing about it a user actually has to decide:
-   *
-   *   In this file          travels with the deck; everyone who opens it has it
-   *   On this computer      this browser only; every deck you open here
-   *   Available to add      published, not here yet
-   *
-   * The two scopes behave very differently and used to be explained in one
-   * buried sentence. Naming them as sections makes the consequence — "will the
-   * person I send this to see it?" — readable at a glance instead of inferred.
-   *
-   * "In this file" today means the languages compiled into the build. Packs
-   * spliced into a saved file will list there too, under the same heading,
-   * which is why the section is worded around the FILE rather than around
-   * "built in".
-   */
-  private async openLanguages() {
-    document.querySelector('.ed-about-overlay')?.remove()
-    const overlay = div('ed-about-overlay')
-    const box = div('ed-about')
-    const h = div('ed-about-h')
-    h.textContent = t('Languages')
-    box.appendChild(h)
-
-    const listHost = div('ed-lang-manage')
-    box.appendChild(listHost)
-
-    const paint = async () => {
-      listHost.textContent = ''
-      const bundled = LOCALE_CHOICES.filter((c) => c.code !== 'en')
-
-      const section = (label: string, blurb: string) => {
-        const s = div('ed-lang-sec')
-        s.textContent = label
-        listHost.appendChild(s)
-        const b = div('ed-lang-blurb')
-        b.textContent = blurb
-        listHost.appendChild(b)
-      }
-      const row = (label: string, sub: string, actions: HTMLElement[] = [], host: HTMLElement = listHost) => {
-        const r = div('ed-lang-row')
-        const txt = div('ed-lang-txt')
-        const n = document.createElement('b')
-        n.textContent = label
-        const s = document.createElement('span')
-        s.textContent = sub
-        txt.append(n, s)
-        r.appendChild(txt)
-        if (actions.length) {
-          const acts = div('ed-lang-acts')
-          for (const a of actions) acts.appendChild(a)
-          r.appendChild(acts)
-        }
-        host.appendChild(r)
-      }
-
-      section(t('In this file'), t('Travels with the deck — anyone you send it to gets these too.'))
-      row('English, ' + bundled.map((c) => c.label).join(', '), t('Included in every WizDeck'))
-      for (const p of packsInFile()) {
-        const rm = document.createElement('button')
-        rm.className = 'ed-btn'
-        rm.textContent = t('Remove')
-        rm.title = t('Take out of the file — applies when you next save')
-        rm.addEventListener('click', () => {
-          unstageFromFile(p.lang)
-          this.build()
-          this.rebuildSidebar()
-          void paint()
-        })
-        row(
-          p.label || p.lang,
-          p.pending ? t('Added when you next save') : t('Saved in this file'),
-          [rm],
-        )
-        // Say how much English this pack will actually show. A pack is frozen
-        // at the version it was built for while the app keeps gaining strings,
-        // so a translated deck slowly reverts — silently, per string. Naming
-        // the number turns "why is some of this English?" into a fact, and the
-        // sentence says it fixes itself so nobody goes hunting for a button.
-        const cov = packCoverage(p)
-        if (cov.missing > 0) {
-          const warn = div('ed-lang-warn')
-          warn.textContent = t(
-            'Built for v{v} — {n} phrases still show in English. Updating WizDeck refreshes it.',
-            { v: p.version ?? '?', n: String(cov.missing) },
-          )
-          listHost.appendChild(warn)
-        }
-      }
-
-      const all = await availablePacks()
-      section(t('Available to add'), t('Goes into the deck itself, so it travels with the file. Written when you next save.'))
-      if (!all.length) {
-        const none = div('ed-hint')
-        none.textContent = t('Nothing new right now.')
-        listHost.appendChild(none)
-      }
-      // Search + a scrolling list: this section is the one that grows without
-      // bound as more languages ship, while the two above stay short. Matching
-      // on the endonym AND the code means someone who knows "nl" but not
-      // "Nederlands" (or the reverse) finds it either way.
-      if (all.length > SEARCH_FROM) {
-        const search = document.createElement('input')
-        search.type = 'search'
-        search.className = 'ed-lang-search'
-        search.placeholder = t('Search languages')
-        search.addEventListener('input', () => renderAvail(search.value))
-        listHost.appendChild(search)
-      }
-      const scroller = div(all.length > SEARCH_FROM ? 'ed-lang-scroll' : '')
-      listHost.appendChild(scroller)
-
-      const renderAvail = (q = '') => {
-        scroller.textContent = ''
-        // Nothing on offer at all is already stated above — saying it twice,
-        // once as 'No language matches ""', is worse than saying it once.
-        if (!all.length) return
-        const needle = q.trim().toLowerCase()
-        const hits = needle
-          ? all.filter((p) => p.label.toLowerCase().includes(needle) || p.lang.toLowerCase().includes(needle))
-          : all
-        if (!hits.length) {
-          const none = div('ed-hint')
-          none.textContent = t('No language matches “{q}”.', { q: q.trim() })
-          scroller.appendChild(none)
-          return
-        }
-        for (const p of hits) addRow(p, scroller)
-      }
-
-      // One destination. A pack lives in the FILE — see packs.ts for why the
-      // "on this computer" option was removed rather than kept alongside.
-      const addRow = (p: import('../packs').PackListing, host: HTMLElement) => {
-        const add = document.createElement('button')
-        add.className = 'ed-btn'
-        add.textContent = t('Add')
-        add.title = t('Put it in the deck — written when you next save.')
-        add.addEventListener('click', async () => {
-          add.disabled = true
-          add.textContent = t('Adding…')
-          const got = await fetchPack(p)
-          if (typeof got === 'string') {
-            this.toast(languageInstallError(got))
-            add.disabled = false
-            add.textContent = t('Add')
-            return
-          }
-          stageForFile(got)
-          this.toast(t('{lang} will be saved with this deck', { lang: p.label }))
-          this.build()
-          this.rebuildSidebar()
-          void paint()
-        })
-        row(p.label, p.lang, [add], host)
-      }
-
-      renderAvail()
-    }
-    await paint()
-
-    const row = div('ed-about-row')
-    const close = document.createElement('button')
-    close.className = 'ed-btn'
-    close.textContent = t('Done')
-    close.addEventListener('click', () => overlay.remove())
-    row.appendChild(close)
-    box.appendChild(row)
-
-    overlay.appendChild(box)
-    overlay.addEventListener('click', (ev) => { if (ev.target === overlay) overlay.remove() })
-    document.body.appendChild(overlay)
-  }
-
-  /** Globe → locale picker. UI language follows the VIEWER, never the file. */
-  private languageDropdown(): HTMLElement {
-    const wrap = div('ed-dropdown')
-    const trigger = btn(ICONS.globe, '', () => wrap.classList.toggle('open'), t('Language'))
-    const menu = div('ed-menu ed-lang-menu')
-    // localeChoices(), NOT the frozen LOCALE_CHOICES const: installing a pack
-    // appends a language at runtime, and a static list could never show it.
-    for (const c of localeChoices()) {
-      const b = btn('', c.label, () => {
-        wrap.classList.remove('open')
-        setLocale(c.code)
-        // switching to (or away from) Arabic/Hebrew/… turns the chrome around
-        applyDirection()
-        this.build()
-        this.rebuildSidebar()
-      })
-      if (c.code === locale()) b.classList.add('ed-lang-on')
-      menu.appendChild(b)
-    }
-    menu.appendChild(div('ed-menu-sep'))
-    menu.appendChild(btn('', t('Manage languages…'), () => {
-      wrap.classList.remove('open')
-      void this.openLanguages()
-    }))
-    // end-anchored so the menu never overflows the window edge — as a class,
-    // not inline left/right, so it follows the chrome's direction (.ed-lang-menu
-    // in styles.css, alongside the Save menu's identical rule)
-    wrap.append(trigger, menu)
-    document.addEventListener('pointerdown', (ev) => {
-      if (!wrap.contains(ev.target as Node)) wrap.classList.remove('open')
-    }, { signal: this.buildScope.signal })
-    return wrap
   }
 
   private shapeDropdown(): HTMLElement {
@@ -2920,7 +2299,6 @@ export class Editor {
     void pruneOld()
     void this.checkRecovery()
     this.noticeIfCannotWriteInPlace()
-    this.noticeIfJustUpdated()
     this.store.on('doc', () => this.scheduleAutosave())
     /* 服务端同步与崩溃恢复同一个触发点：有服务端身份的课件才真的发请求，
        没有身份时 scheduleServerSync 直接返回（见 serverdoc.ts）。 */
@@ -3039,67 +2417,6 @@ export class Editor {
     if (!gated) return
     if (docContentKey(gated.doc) === docContentKey(doc)) return // the file already has these edits
     this.showRecoveryBanner(snap)
-  }
-
-  /**
-   * Say ONCE, before any work is at risk, that this browser cannot rewrite the
-   * open file. Shown on Safari/Firefox and every iOS browser (all WebKit, none
-   * of which ship the File System Access API).
-   *
-   * Timing is the point. The editor used to state the opposite in its tooltips
-   * and only correct itself in a toast AFTER the first save — by which time the
-   * author had already trusted "⌘S rewrites this file" and, on a deck opened
-   * from disk, had no idea their edits were going to Downloads instead.
-   *
-   * Once per browser, not per deck: it is a property of the browser, and
-   * repeating it every time a file opens would be nagging.
-   */
-  /**
-   * Say what changed, once, right after an upgrade lands.
-   *
-   * The moment matters: before the upgrade the notes are decision support (and
-   * now ride inline in the signed manifest); AFTER it the user is inside the
-   * editor, where the features actually are. "You can write $x^2$ in any text
-   * box" means something different with a text box in front of you.
-   *
-   * Keyed on sessionStorage, NOT a stored last-seen version, because those
-   * answer different questions. We want "did this reload just follow an
-   * upgrade?", not "has this browser seen 1.0.11?". The difference is
-   * recipients: most people who open a .wizdeck.html never upgraded anything, and
-   * a version comparison would greet them with release notes for a version they
-   * never had. They cannot reach this path — they never clicked Reload.
-   *
-   * localStorage would also be wrong mechanically: it is per ORIGIN, and in
-   * wizdeck/tray every document gets its own origin, so a "seen" flag would be
-   * per document — five decks, five notices.
-   *
-   * Only fires when the reload actually landed on the version it promised, so a
-   * failed update never claims success. One shot: read and clear.
-   */
-  private noticeIfJustUpdated() {
-    let just: string | null = null
-    try {
-      just = sessionStorage.getItem(JUST_UPDATED_KEY)
-      sessionStorage.removeItem(JUST_UPDATED_KEY)
-    } catch { return /* private mode — no note, no harm */ }
-    if (!just || just !== APP_VERSION) return
-    if (this.store.doc.readonly) return // player file: not this person's upgrade
-
-    const bar = div('ed-recover')
-    const msg = document.createElement('span')
-    msg.textContent = t('Updated to v{v}.', { v: APP_VERSION })
-    const what = document.createElement('a')
-    what.className = 'ed-btn'
-    what.href = `https://github.com/nyblnet/wizdeck/releases/tag/v${APP_VERSION}`
-    what.target = '_blank'
-    what.rel = 'noopener'
-    what.textContent = t('What’s new →')
-    const ok = document.createElement('button')
-    ok.className = 'ed-btn ed-btn-primary'
-    ok.textContent = t('Got it')
-    ok.addEventListener('click', () => bar.remove())
-    bar.append(msg, what, ok)
-    document.body.appendChild(bar)
   }
 
   /**
@@ -3335,9 +2652,17 @@ export class Editor {
     document.querySelector('.ed-about-overlay')?.remove()
     const overlay = div('ed-about-overlay')
     const box = div('ed-about ed-help-box')
+    const head = div('ed-help-head')
     const h = document.createElement('h2')
-    h.textContent = t('Shortcuts & tips')
-    box.appendChild(h)
+    h.textContent = t('快捷键与提示')
+    const closeB = document.createElement('button')
+    closeB.className = 'ed-help-close'
+    closeB.type = 'button'
+    closeB.setAttribute('aria-label', t('关闭'))
+    closeB.textContent = '✕'
+    head.append(h, closeB)
+    box.appendChild(head)
+    closeB.addEventListener('click', () => { overlay.remove(); document.removeEventListener('keydown', onKey, true) })
     // Two explicit columns, placed by hand for balance + theme: LEFT = general
     // shortcuts & tips, RIGHT = the line/curve/path pointer-editing features.
     // (Auto column-count balanced poorly with these chunky, unsplittable sections.)
@@ -3369,7 +2694,6 @@ export class Editor {
       [`${mod}B · ${mod}I · ${mod}U`, t('Bold · italic · underline while editing text')],
       [t('Text ▸ Field'), t('Insert the page number, date, time, title or a document property; a date can pin its format — {{date:M/D/YY}}')],
       ['[ · ]', t('Collapse · expand the side panels')],
-      ['C', t('Comment mode')],
       ['?', t('This help')],
     ])
     section(colL, t('Canvas'), [
@@ -3945,374 +3269,6 @@ export class Editor {
     if (!text || !this.pasteFromText(text)) this.toast(t('Nothing to paste — use ⌘V'))
   }
 
-  // --- toast ------------------------------------------------------------------
-
-  // --- about & updates ------------------------------------------------------
-
-  /** About dialog: version, user-initiated update check, licenses. */
-  private openAbout(runCheck = false) {
-    document.querySelector('.ed-about-overlay')?.remove()
-    const overlay = div('ed-about-overlay')
-    const box = div('ed-about')
-
-    const head = div('ed-about-head')
-    // The logo/wordmark links home (new tab) — a gentle route back to the site.
-    // With no site configured there is nothing to link to, so the wordmark
-    // stands on its own rather than carrying a dead href.
-    const logoHref = ENDPOINTS.siteBase
-    const logoOpen = logoHref ? ` href="${logoHref}" target="_blank" rel="noopener"` : ''
-    head.innerHTML =
-      `<a class="ed-about-logo"${logoOpen}>` +
-      brandLogoImg(64, 'ed-about-mark') +
-      `<div><b>WizDeck</b><span>v${APP_VERSION} · format v${FORMAT_VERSION}</span></div>` +
-      `</a>`
-    if (logoHref) head.querySelector('a')?.setAttribute('title', t('Visit WizDeck (opens in a new tab)'))
-    box.appendChild(head)
-
-    // Engagement nudge back to the site (templates / gallery / agent guide).
-    const promo = div('ed-about-promo')
-    promo.innerHTML = t(
-      'New to WizDeck? Find templates, the gallery and the AI editing guide at {home} — or ⭐ it on {gh}.',
-      {
-        home: ENDPOINTS.siteBase
-          ? `<a href="${ENDPOINTS.siteBase}" target="_blank" rel="noopener">WizDeck</a>`
-          : 'WizDeck',
-        gh: '<a href="https://github.com/nyblnet/wizdeck" target="_blank" rel="noopener">GitHub</a>',
-      },
-    )
-    box.appendChild(promo)
-
-    const status = div('ed-about-status')
-    status.textContent =
-      sandboxed()
-        ? t('Updates are not checked inside an embedded view — open the file in a browser tab to check.')
-        : this.lastAutoCheck?.status === 'current'
-        ? t("Checked automatically at launch — you're on the latest version (v{v}).", { v: APP_VERSION })
-        : this.lastAutoCheck?.status === 'error'
-          ? t("Launch check couldn't reach the release server ({m}). Check manually below.", { m: this.lastAutoCheck.message })
-          : t('This file carries its own app — it works offline, forever, as is.')
-
-    const row = div('ed-about-row')
-    const checkB = document.createElement('button')
-    checkB.className = 'ed-btn'
-    checkB.textContent = t('Check for updates')
-    checkB.disabled = sandboxed() // nothing to check from inside an embedded view
-    checkB.addEventListener('click', async () => {
-      checkB.disabled = true
-      status.textContent = t('Checking…')
-      const result = await checkForUpdates()
-      checkB.disabled = false
-      if (result.status === 'current') {
-        status.textContent = t("You're on the latest version (v{v}).", { v: result.version })
-      } else if (result.status === 'error') {
-        status.textContent = t("Couldn't check: {m}", { m: result.message })
-      } else {
-        const { release } = result
-        status.textContent = ''
-        // One card: version, what changed, and the ways to take it. Grouping
-        // them is the layout fix — as five loose children of the status block
-        // the notes were squeezed between the heading and a vertical stack of
-        // three buttons, in a dialog that also has to hold Document properties
-        // and the toggles. The card stretches full width and owns its scroll.
-        const card = div('ed-about-update')
-        status.appendChild(card)
-        const line = div('ed-about-new')
-        line.textContent = t('Version {v} is available.', { v: release.version })
-        card.appendChild(line)
-        // Prefer per-version notes filtered to what THIS file actually skipped:
-        // releases land days apart, so a reader two versions behind should see
-        // both, and a reader one version behind should not see the older one
-        // again. `notes` is the fallback for a manifest that predates the field.
-        const skipped = release.notesFrom
-          ? Object.keys(release.notesFrom)
-              .filter((v) => compareVersions(v, APP_VERSION) > 0)
-              .sort((a, b) => compareVersions(b, a))
-          : []
-        if (skipped.length) {
-          const lines = skipped.flatMap((v) =>
-            (release.notesFrom![v] ?? []).map((h) => (skipped.length > 1 ? `• ${h}  (${v})` : `• ${h}`)))
-          card.appendChild(releaseNotes(lines.join('\n')))
-        } else if (release.notes) {
-          card.appendChild(releaseNotes(release.notes))
-        }
-        const actions = div('ed-about-actions')
-        const fail = (err: any) => { status.textContent = t('Update failed: {m}', { m: String(err?.message ?? err) }) }
-        const done = (outcome: InPlaceOutcome & { current: boolean }) => {
-          status.textContent = ''
-          const after = div('ed-about-update')
-          status.appendChild(after)
-          const ok = div('ed-about-new')
-          ok.textContent = t('Updated to v{v} on disk.', { v: release.version })
-          after.appendChild(ok)
-          const note = div('ed-about-notes')
-          // Say where the rollback actually went. It lands beside the document
-          // with a host installed and in the downloads folder without one, and
-          // a backup nobody can find is not much of a backup.
-          note.textContent = outcome.backup === 'beside'
-            ? t('This window is still running v{v} — reload to finish. A v{v} backup was saved beside this file.', { v: APP_VERSION })
-            : outcome.backup === 'downloaded'
-              ? t('This window is still running v{v} — reload to finish. A v{v} backup was downloaded.', { v: APP_VERSION })
-              : t("This window is still running v{v}. If you overwrote the file that's open here, reload; otherwise open the file you saved.", { v: APP_VERSION })
-          after.appendChild(note)
-          const reloadB = document.createElement('button')
-          reloadB.className = 'ed-btn ed-btn-primary'
-          reloadB.textContent = t('Reload into new version')
-          reloadB.addEventListener('click', () => {
-            // The disk holds the deck as it was when the update was WRITTEN.
-            // Only then is the dot honest to clear; an edit made since stays
-            // dirty, so the page's unload guard still asks before it is lost.
-            if (outcome.current) this.store.setDirty(false)
-            // Hand a note to the version we are about to become. sessionStorage
-            // because the lifetime is exactly right: it survives this reload and
-            // dies with the tab. See noticeIfJustUpdated.
-            try { sessionStorage.setItem(JUST_UPDATED_KEY, release.version) } catch { /* private mode */ }
-            location.reload()
-          })
-          const row2 = div('ed-about-actions')
-          row2.appendChild(reloadB)
-          after.appendChild(row2)
-        }
-
-        // The inline notes above are the signed manifest's summary — the first
-        // five CHANGELOG lead-ins (scripts/release.mjs). This is the rest of
-        // them: the per-version release page, which publish-site.mjs creates
-        // for every release, so the link cannot dangle. First in the action
-        // row deliberately: reading before deciding is the point.
-        const notesLink = document.createElement('a')
-        notesLink.className = 'ed-btn'
-        notesLink.href = `https://github.com/nyblnet/wizdeck/releases/tag/v${release.version}`
-        notesLink.target = '_blank'
-        notesLink.rel = 'noopener'
-        notesLink.textContent = t('What’s new →')
-        notesLink.title = t('Read the release notes for v{v} (opens in a new tab)', { v: release.version })
-        actions.appendChild(notesLink)
-
-        const inPlaceB = document.createElement('button')
-        inPlaceB.className = 'ed-btn ed-btn-primary'
-        inPlaceB.textContent = canUpdateInPlace() ? t('Update this file') : t('Update this file…')
-        inPlaceB.title = canUpdateInPlace()
-          ? t('Downloads a backup of the current version, then rewrites this file on disk as the new version — document untouched.')
-          : t('Verifies and builds the new version with this document inside, then asks where to save it — pick the file you have open to update it.')
-        inPlaceB.addEventListener('click', async () => {
-          inPlaceB.disabled = true
-          inPlaceB.textContent = t('Verifying…')
-          // the same handle ⌘S and auto-save write, so the same queue: it never
-          // overlaps them, and it writes the snapshot taken as it starts
-          const out = await saveRevision(this.store, this.saveQueue,
-            async (snapshot) => (await applyUpdateInPlace(release, snapshot)) ?? 'cancelled',
-            () => this.session?.stampInto(this.store.doc))
-          if (out.kind === 'written') done({ ...out.result, current: out.current })
-          else if (out.kind === 'failed') fail(out.error)
-          else { inPlaceB.disabled = false; inPlaceB.textContent = t('Update this file…') }
-        })
-        actions.appendChild(inPlaceB)
-
-        const getB = document.createElement('button')
-        getB.className = 'ed-btn'
-        getB.textContent = t('Download updated copy')
-        getB.title = t('Downloads the new version with this document inside. The file you have now is not touched.')
-        getB.addEventListener('click', async () => {
-          getB.disabled = true
-          getB.textContent = t('Verifying…')
-          try {
-            this.session?.stampInto(this.store.doc)
-            await applyUpdate(release, this.store.doc)
-            getB.textContent = t('Downloaded ✓')
-            const note = div('ed-about-notes')
-            note.textContent = t('This window keeps running v{v} until you open the downloaded file.', { v: APP_VERSION })
-            card.appendChild(note)
-          } catch (err: any) { fail(err) }
-        })
-        actions.appendChild(getB)
-        card.appendChild(actions)
-      }
-    })
-    row.appendChild(checkB)
-    box.append(row, status)
-
-    // Appearance — a VIEWER preference, so it sits with the others (language,
-    // auto-update) rather than anywhere near the document's own settings.
-    // "Auto" is first and is the default: most people want their machine's
-    // choice, and the explicit options exist for the ones who do not.
-    const themeRow = document.createElement('label')
-    themeRow.className = 'ed-about-auto'
-    const themeSel = document.createElement('select')
-    for (const c of THEME_CHOICES) {
-      const o = document.createElement('option')
-      o.value = c
-      o.textContent = c === 'auto' ? t('Match my system') : c === 'light' ? t('Light mode') : t('Dark mode')
-      if (c === themeChoice()) o.selected = true
-      themeSel.appendChild(o)
-    }
-    themeSel.addEventListener('change', () => setTheme(themeSel.value as never))
-    themeRow.append(document.createTextNode(t('Appearance') + ' '), themeSel)
-    box.appendChild(themeRow)
-
-    const autoRow = document.createElement('label')
-    autoRow.className = 'ed-about-auto'
-    const autoCb = document.createElement('input')
-    autoCb.type = 'checkbox'
-    autoCb.checked = autoCheckEnabled()
-    autoCb.addEventListener('change', () => setAutoCheck(autoCb.checked))
-    autoRow.append(autoCb, document.createTextNode(' ' + t('Check for updates automatically at launch')))
-    box.appendChild(autoRow)
-
-    // photos shrink at insert (editor/shrink.ts) — an authoring preference for
-    // this browser, like the update check; never in the document
-    const shrinkRow = document.createElement('label')
-    shrinkRow.className = 'ed-about-auto'
-    const shrinkCb = document.createElement('input')
-    shrinkCb.type = 'checkbox'
-    shrinkCb.checked = shrinkEnabled()
-    shrinkCb.addEventListener('change', () => setShrinkEnabled(shrinkCb.checked))
-    shrinkRow.append(shrinkCb, document.createTextNode(' ' + t('Shrink photos on insert (2560 px, screenshots and logos stay sharp)')))
-    shrinkRow.title = t('A pasted phone photo is stored at slide resolution instead of full size. Off: pictures are stored exactly as they come.')
-    box.appendChild(shrinkRow)
-
-    // the explicit pass over pictures already in the deck (editor/compressdeck.ts):
-    // dry run → the real numbers in a confirmation → one undo step
-    const compressRow = document.createElement('div')
-    compressRow.className = 'ed-about-auto'
-    const compressBtn = document.createElement('button')
-    compressBtn.className = 'ed-btn'
-    compressBtn.textContent = t('Compress pictures in this deck…')
-    compressBtn.title = t('Re-encodes every photo already in the deck at up to 2560 px; screenshots and logos stay sharp. Undo restores them until you save.')
-    const compressNote = document.createElement('span')
-    compressNote.className = 'ed-hint'
-    compressBtn.addEventListener('click', () => { void this.compressDeckPictures(compressBtn, compressNote, overlay) })
-    compressRow.append(compressBtn, compressNote)
-    box.appendChild(compressRow)
-
-    // the hard no-network switch: blocks update checks AND online
-    // collaboration for this browser. Same-machine tab sync is not
-    // networking and stays on.
-    const offRow = document.createElement('label')
-    offRow.className = 'ed-about-auto'
-    const offCb = document.createElement('input')
-    offCb.type = 'checkbox'
-    offCb.checked = offlineEnabled()
-    offCb.addEventListener('change', () => {
-      // setOffline reports whether the preference PERSISTED. It holds for this
-      // session either way (net.ts keeps it in memory), but a switch that
-      // silently forgets itself on reload has to say so — it used to show
-      // "on" over a setting that had never been stored.
-      const stuck = setOffline(offCb.checked)
-      if (offCb.checked) {
-        if (this.session) disconnectOnline(this.session)
-      } else {
-        this.tryJoin() // re-enabling network re-connects only if share-eligible
-      }
-      this.wireOnlineStatus()
-      this.toast(
-        !stuck
-          ? t('Offline mode is on for this tab, but could not be saved — this browser is blocking site data, so it will not survive a reload')
-          : offCb.checked
-            ? t('Offline mode on — nothing leaves this computer')
-            : t('Offline mode off — online features re-enabled'),
-      )
-    })
-    offRow.append(offCb, document.createTextNode(' ' + t('Offline mode — block all network features (updates, online collaboration)')))
-    box.appendChild(offRow)
-
-    // Document properties → fillable {{author}} {{company}} {{subject}} {{event}} fields
-    const metaWrap = div('ed-about-row ed-about-meta-wrap')
-    const metaTitle = document.createElement('div')
-    metaTitle.className = 'ed-about-h'
-    metaTitle.textContent = t('Document properties')
-    metaWrap.appendChild(metaTitle)
-    const metaHint = document.createElement('p')
-    metaHint.className = 'ed-hint'
-    metaHint.innerHTML = t('Type <b>{{author}}</b>, <b>{{company}}</b>, <b>{{subject}}</b> or <b>{{event}}</b> in any text box and it fills in from here — everywhere at once. Handy for title slides and footers.')
-    metaWrap.appendChild(metaHint)
-    const ensureMeta = () => (this.store.doc.meta ??= {})
-    const metaField = (label: string, get: () => string, set: (v: string) => void) => {
-      const row = div('ed-about-meta')
-      const l = document.createElement('label')
-      l.textContent = label
-      const inp = document.createElement('input')
-      inp.type = 'text'
-      inp.value = get()
-      inp.addEventListener('change', () => this.store.commit(() => set(inp.value.trim())))
-      row.append(l, inp)
-      metaWrap.appendChild(row)
-    }
-    metaField(t('Title'), () => this.store.doc.title, (v) => { this.store.doc.title = v || 'Untitled' })
-    metaField(t('Author'), () => this.store.doc.meta?.author ?? '', (v) => { ensureMeta().author = v })
-    metaField(t('Company'), () => this.store.doc.meta?.company ?? '', (v) => { ensureMeta().company = v })
-    metaField(t('Subject'), () => this.store.doc.meta?.subject ?? '', (v) => { ensureMeta().subject = v })
-    metaField(t('Event'), () => this.store.doc.meta?.event ?? '', (v) => { ensureMeta().event = v })
-    metaField(t('Keywords'), () => this.store.doc.meta?.keywords ?? '', (v) => { ensureMeta().keywords = v })
-    box.appendChild(metaWrap)
-
-    const fine = div('ed-about-fine')
-    fine.innerHTML =
-      `${t('Checks contact the release server and send nothing about you or this document — no ids, no telemetry.')}<br>` +
-      t('Includes reveal.js, Moveable, Selecto (MIT) · Fraunces + Instrument Sans typefaces (OFL-1.1) — full notices travel in this file’s source.')
-    box.appendChild(fine)
-
-    overlay.appendChild(box)
-    const close = () => {
-      overlay.remove()
-      document.removeEventListener('keydown', onKey, true)
-    }
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
-        ev.stopPropagation()
-        close()
-      }
-    }
-    overlay.addEventListener('click', (ev) => {
-      if (ev.target === overlay) close()
-    })
-    document.addEventListener('keydown', onKey, true)
-    document.body.appendChild(overlay)
-    if (runCheck || this.updateFound) checkB.click()
-  }
-
-  /** About ▸ Compress pictures in this deck…: every picture runs through the
-   *  insert-time shrink rules; the confirmation states the measured total; one
-   *  store commit applies it. Nothing is written until Compress is clicked. */
-  private async compressDeckPictures(btn: HTMLButtonElement, note: HTMLElement, aboutOverlay: HTMLElement) {
-    if (this.store.readOnly) return
-    btn.disabled = true
-    const doc = this.store.doc
-    let run: DryRun
-    try {
-      run = await dryRun(doc, (done, total) => { note.textContent = t('{done} of {total}…', { done: String(done), total: String(total) }) })
-    } finally {
-      btn.disabled = false
-      note.textContent = ''
-    }
-    if (!run.shrunk.length) {
-      this.toast(run.examined ? t('Every picture is already as small as it gets') : t('This deck has no pictures to compress'))
-      return
-    }
-    const n = run.shrunk.length
-    const pct = Math.round((1 - run.after / run.before) * 100)
-    const body = document.createElement('div')
-    const sum = document.createElement('p')
-    sum.textContent = t('{n} pictures · {before} → {after} (−{pct}%)', { n: String(n), before: fmtBytes(run.before), after: fmtBytes(run.after), pct: String(pct) })
-    const hint = document.createElement('p')
-    hint.className = 'ed-hint'
-    hint.textContent = t('Graphics and logos stay lossless; photos are re-encoded at up to 2560 px. ⌘Z undoes it until you save.')
-    body.append(sum, hint)
-    const cancel = document.createElement('button')
-    cancel.className = 'ed-btn'
-    cancel.textContent = t('Cancel')
-    const go = document.createElement('button')
-    go.className = 'ed-btn ed-primary'
-    go.textContent = t('Compress')
-    const dlg = createDialog({ title: t('Compress pictures in this deck'), content: body, actions: [cancel, go] })
-    cancel.addEventListener('click', () => dlg.close())
-    go.addEventListener('click', () => {
-      dlg.close()
-      let applied = 0
-      this.store.commit(() => { applied = applyCompress(this.store.doc, run) })
-      aboutOverlay.remove()
-      this.toast(t('{n} pictures compressed — {before} → {after}', { n: String(applied), before: fmtBytes(run.before), after: fmtBytes(run.after) }))
-    })
-    dlg.open()
-  }
 
   toast(message: string) {
     document.querySelector('.ed-toast')?.remove()
@@ -4324,32 +3280,6 @@ export class Editor {
       t.classList.remove('show')
       setTimeout(() => t.remove(), 300)
     }, 2200)
-  }
-}
-
-/**
- * Turn a relay refusal into a sentence. Honest about the consequence: for the
- * permanent codes the change lives on in THIS copy only — collaborators will
- * never receive it, and no later sync repairs that. Built at display time
- * because t() must never be frozen into a module-level const.
- */
-/**
- * Turn a pack-install failure into a sentence. Built at display time because
- * t() must never be frozen into a module-level const.
- */
-function languageInstallError(code: import('../packs').PackError): string {
-  switch (code) {
-    case 'offline':
-      return t('Couldn’t download that language — check your connection and try again.')
-    case 'bad-pack':
-      return t('That language pack couldn’t be read.')
-    case 'wrong-app':
-      return t('That language pack was built for a different WizDeck app.')
-    // Says what happened and what was done about it, without pretending to
-    // know whether it was an attack or a bungled upload — we cannot tell, and
-    // the answer is the same either way: it was not installed.
-    case 'unverified':
-      return t('That language pack failed its security check, so it wasn’t added.')
   }
 }
 
@@ -4375,30 +3305,6 @@ function syncNoticeText(n: import('../sync/session').SyncNotice): string {
   }
 }
 
-/**
- * Release notes → a real list.
- *
- * The manifest carries them as PLAIN TEXT, one "• " bullet per line, capped at
- * five plus an "…and N more" tail (scripts/release.mjs). A pre-wrap block gave
- * every wrapped bullet a flush-left second line, which at 320px was most of
- * them — so one item read as two and the box looked like a wall. Split per line
- * and hang the indent instead.
- *
- * Always textContent, never innerHTML: the manifest is signed, but a signature
- * says who wrote a string, not that it is safe to run.
- */
-function releaseNotes(notes: string): HTMLElement {
-  const box = div('ed-about-release')
-  for (const raw of notes.split('\n')) {
-    const text = raw.trim()
-    if (!text) continue
-    const bullet = /^[•*-]\s+/.test(text)
-    const item = div(bullet ? 'ed-about-note' : 'ed-about-more')
-    item.textContent = bullet ? text.replace(/^[•*-]\s+/, '') : text
-    box.appendChild(item)
-  }
-  return box
-}
 
 /**
  * Take the live session out of a copy that is about to leave this machine.
