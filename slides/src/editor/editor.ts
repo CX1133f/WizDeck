@@ -974,7 +974,7 @@ export class Editor {
         t('Reads a .pptx on the server and turns it into an editable deck — tables and charts become editable elements, not pictures.'),
         () => { void this.importPptxInApp() })
       item(ICONS.exportDoc, t('Export for PowerPoint…'),
-        t('Writes a .pptx on the server — real tables, real charts, real text boxes.'),
+        t('Writes a .pptx on the server through ppt-master — native tables, charts and equations. Falls back to the zero-dependency writer when the server has no Python.'),
         () => { void this.exportPptxInApp() })
       item(ICONS.exportDoc, t('Export high-fidelity PowerPoint…'),
         t('Writes a .pptx through ppt-master — native equations, editable tables and charts. Needs Python with python-pptx on the server.'),
@@ -1164,10 +1164,20 @@ export class Editor {
     void rememberLastSession(this.store.doc)
     if (meta.native) {
       const kb = Math.max(1, Math.round(meta.native.bytes / 1024))
+      /* 原生对象是**好消息**，要说出来：这一稿里的表格 / 图表在 PowerPoint 里
+         是可编辑的真对象，不是图片。 */
+      const native = meta.native.nativeObjects || []
+      const kinds = native.reduce<Record<string, number>>((m, o) => {
+        m[o.kind] = (m[o.kind] || 0) + 1
+        return m
+      }, {})
+      const parts: string[] = []
+      if (kinds.table) parts.push(t('{n} 个真表格', { n: String(kinds.table) }))
+      if (kinds.chart) parts.push(t('{n} 个真图表', { n: String(kinds.chart) }))
       this.toast(t('原生 PPT 已生成（{size} KB）· {n} 页已渲染为可编辑稿', {
         size: String(kb),
         n: String(meta.slides),
-      }))
+      }) + (parts.length ? t(' · 含 {what}', { what: parts.join('、') }) : ''))
     } else {
       this.toast(notes
         ? t('Generated {n} slides · {m} layout notes — see console', { n: String(meta.slides), m: String(notes) })
@@ -1370,11 +1380,19 @@ export class Editor {
       this.toast(status.reason || t('PPTX 导出需要后端服务：在项目目录运行 npm start'))
       return
     }
+    /* 主线走 ppt-master：它出的 .pptx 里表格、图表、公式都是**原生对象**，
+       编辑器里改过的东西也保得住。没有 Python 才回落零依赖写入器 ——
+       那条路真表格真图表仍在，但公式会变成文字，提示里要说清。 */
+    if (status.python) {
+      await this.exportPptxHighFidelity()
+      return
+    }
     this.toast(t('Writing the PowerPoint file…'))
     try {
       const r = await exportPptxDoc(this.store.doc, this.store.doc.title || 'wizdeck')
       downloadBlob(r.blob, r.fileName)
-      this.toast(t('PowerPoint file generated · {n} slides', { n: String(r.slides) }))
+      this.toast(t('PowerPoint file generated · {n} slides', { n: String(r.slides) }) +
+        t('（服务端没有 Python 编译器，走的是零依赖写入：公式按文字导出）'))
     } catch (e) {
       console.error(e)
       this.toast(t('PPTX 导出失败：{msg}', { msg: errMessage(e).slice(0, 120) }))

@@ -9,8 +9,14 @@
  *   「自动总结」真正的用处 —— 改一页的标题比重新生成一份稿便宜得多。
  *
  * 为什么第 2 阶段要过一遍 .pptx：
- *   调用 `/decks/native`，服务端先写原生文件、再读回来；`apply()` 拿到的就是
- *   文件里的完整文档，而不是一套只活在浏览器里的临时 JSON。
+ *   服务端先写原生文件、再读回来；`apply()` 拿到的就是文件里的完整文档，
+ *   而不是一套只活在浏览器里的临时 JSON。
+ *
+ * 走哪条路（`canDesign()`）：
+ *   服务端有 Python 编译器（ppt-master）→ **主线**：模型逐页写版面，引擎把
+ *   数据页换成真表格 / 真图表，编译器产出原生 PowerPoint。没有编译器 → 兜底
+ *   的模板路线：确定性排版，快，但没有原生表格 / 图表，也用不了风格。
+ *   两条路都不是「偷偷降级」：界面上写明当前走哪条、少了什么。
  *
  * 这个组件同时被首屏（startscreen.ts）和 ⋯ 菜单里的对话框（editor.ts）使用，
  * 所以「生成完直接可编辑」只有一份实现。它不碰文档模型：成稿交给调用方的
@@ -19,7 +25,7 @@
 import { t } from './i18n.ts'
 import {
   GEN_THEMES, GEN_THEME_LABEL, GEN_THEME_SWATCH, GEN_TONES, GEN_LANGS,
-  OUTLINE_KINDS, kindLabel, type GenTheme,
+  OUTLINE_KINDS, kindLabel, styleLabel, STYLE_MODE_LABEL, type GenTheme,
 } from './genform.ts'
 import {
   generateOutline, generateNativeDeck, designDeckStream, pickTextFile,
@@ -33,7 +39,12 @@ export interface WizardApplyMeta {
   slides: number
   warnings: string[]
   /** 这份稿子先写成过原生 .pptx，再回读成可编辑文档 */
-  native?: { bytes: number; editable: boolean }
+  native?: {
+    bytes: number
+    editable: boolean
+    /** 这一稿里真正变成原生对象的那些（表格 / 图表） */
+    nativeObjects?: Array<{ kind: string; id: string }>
+  }
 }
 
 export interface WizardApi {
@@ -69,6 +80,8 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
   let tone: string = GEN_TONES[0]
   let language: string = GEN_LANGS[0]
   let theme: GenTheme = 'brand'
+  /** 风格 id（ppt-master style 工作区）；空 = 不用风格，走默认契约 */
+  let style = ''
   let result: OutlineResult | null = null
   let busy = false
   let error = ''
@@ -132,6 +145,11 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
           `<div class="wd-gen-label">${t('主题风格')}</div>` +
           `<div class="wd-start-themes">${GEN_THEMES.map((id) => themeChip(id, id === theme)).join('')}</div>` +
         `</div>` +
+        `<div class="wd-gen-span">` +
+          `<div class="wd-gen-label">${t('叙事与视觉风格')}</div>` +
+          `<select class="gen-style">${styleOptions()}</select>` +
+          `<div class="wd-gen-styleinfo">${styleInfoHtml()}</div>` +
+        `</div>` +
         aiLine +
         `<div class="ed-generr"></div>` +
         `<div class="wd-gen-actions">` +
@@ -149,6 +167,7 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
     const pg = q<HTMLInputElement>('.gen-pages')
     const tn = q<HTMLSelectElement>('.gen-tone')
     const lg = q<HTMLSelectElement>('.gen-lang')
+    const st = q<HTMLSelectElement>('.gen-style')
     const err = q<HTMLElement>('.ed-generr')
     const go = q<HTMLButtonElement>('.wd-gen-go')
     const pick = q<HTMLButtonElement>('.gen-pick')
@@ -162,6 +181,11 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
         theme = chip.dataset.theme as GenTheme
         el.querySelectorAll('.wd-start-themes button').forEach((c) => c.classList.toggle('is-active', c === chip))
       })
+    })
+    st?.addEventListener('change', () => {
+      style = st.value
+      const info = el.querySelector<HTMLElement>('.wd-gen-styleinfo')
+      if (info) info.innerHTML = styleInfoHtml()
     })
     pick?.addEventListener('click', () => {
       void (async () => {
@@ -240,6 +264,8 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
     try {
       result = await generateOutline({
         topic, material, materialTitle, pages, audience, tone, language,
+        /* 风格要带进第 1 阶段：它决定的不是「怎么画」，还有「怎么讲」。 */
+        style, size: api.size(),
       })
       step = 'outline'
       render()
@@ -258,6 +284,52 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
 
   /* ── 第 2 步：大纲（可改） ─────────────────────────────────────────── */
 
+  /** 风格下拉：一套风格 = ppt-master 的 style 工作区（方法 + 视觉默认值）。 */
+  function styleOptions(): string {
+    const styles = status.styles || []
+    const out = [
+      `<option value=""${style ? '' : ' selected'}>${escapeHtml(t('默认（品牌配色，模型自由发挥）'))}</option>`,
+    ]
+    for (const s of styles) {
+      out.push(`<option value="${escapeAttr(s.id)}"${s.id === style ? ' selected' : ''}>${escapeHtml(styleLabel(s.id))}</option>`)
+    }
+    return out.join('')
+  }
+
+  /** 选中风格的说明：它是什么方法、自带什么色板。 */
+  function styleInfoHtml(): string {
+    const s = (status.styles || []).find((x) => x.id === style)
+    if (!s) {
+      return `<span class="wd-gen-hint">${escapeHtml(t('不指定风格：模型按品牌配色自由发挥。'))}</span>`
+    }
+    const swatches = (s.palette || []).slice(0, 6)
+      .map((hex) => `<i style="background:${escapeAttr(hex)}"></i>`).join('')
+    const mode = s.mode ? (STYLE_MODE_LABEL[s.mode] || s.mode) : ''
+    return (
+      `<div class="wd-gen-stylehead">${escapeHtml(styleLabel(s.id))}` +
+      (mode ? ` · ${escapeHtml(mode)}` : '') +
+      `</div>` +
+      (s.summary ? `<div class="wd-gen-hint">${escapeHtml(s.summary)}</div>` : '') +
+      (swatches ? `<div class="wd-gen-styleswatch">${swatches}</div>` : '') +
+      (s.hasPalette ? '' : `<div class="wd-gen-hint">${escapeHtml(t('这套风格不带自有色板，沿用品牌配色。'))}</div>`)
+    )
+  }
+
+  /** 主线是 ppt-master 逐页设计（需要服务端的 Python 编译器）；
+      没有 Python 时走模板路线，并说清楚少的是什么。 */
+  function canDesign(): boolean {
+    return canGenerate() && status.python === true
+  }
+
+  function routeNoteHtml(): string {
+    if (canDesign()) {
+      return `<b>${escapeHtml(t('生成路线：ppt-master 逐页设计版面'))}</b>` +
+        `<span class="wd-gen-hint">${escapeHtml(t('模型逐页写版面 → 引擎把数据页换成真表格 / 真图表 → 原生 PowerPoint → 读回编辑器可改。'))}</span>`
+    }
+    return `<b>${escapeHtml(t('生成路线：模板排版（兜底）'))}</b>` +
+      `<span class="wd-gen-hint">${escapeHtml(t('服务端没有可用的 Python 编译器（ppt-master），暂时走确定性排版：没有原生表格 / 图表，也用不了风格。装上 python-pptx 后重启即自动改走主线。'))}</span>`
+  }
+
   function renderOutline(): string {
     const r = result!
     const rows = r.outline.map((page, i) => outlineRow(page, i)).join('')
@@ -275,6 +347,7 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
         (r.keyPoints.length
           ? `<div class="wd-outline-key"><b>${t('关键结论')}</b><ul>${r.keyPoints.map((k) => `<li>${escapeHtml(k)}</li>`).join('')}</ul></div>`
           : '') +
+        planNoteHtml(r) +
         (warns.length ? `<details class="wd-outline-warn"><summary>${t('{n} 条说明', { n: String(warns.length) })}</summary><ul>${warns.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul></details>` : '') +
         `<div class="wd-outline-list">${rows}</div>` +
         `<div class="wd-outline-tools">` +
@@ -282,7 +355,7 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
           `<button type="button" class="wd-gen-back">${t('改材料，重新总结')}</button>` +
         `</div>` +
         `<div class="ed-generr"></div>` +
-        `<label class="wd-gen-mode"><input type="checkbox" class="wd-gen-designmode"${hasDataPages(r.outline) ? '' : ' checked'}> ${t('用模型设计版面（视觉优先；含表格/图表的稿子默认走模板路线，保住真表格真图表）')}</label>` +
+        `<div class="wd-gen-mode">${routeNoteHtml()}</div>` +
         `<div class="wd-gen-log" hidden></div>` +
         `<div class="wd-gen-actions">` +
           `<button type="button" class="wd-gen-build ed-primary"${canNative() ? '' : ' disabled'}>${t('生成原生 PPT')}</button>` +
@@ -291,8 +364,39 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
     )
   }
 
+  /** 规划摘要：上游的沟通契约与叙事模式 —— 让人知道这份稿子为什么这么排。 */
+  function planNoteHtml(r: OutlineResult): string {
+    const m = r.planMeta
+    if (!m) return ''
+    const bits: string[] = []
+    if (m.mode) bits.push(`${t('叙事模式')}：${escapeHtml(STYLE_MODE_LABEL[m.mode] || m.mode)}`)
+    if (m.readingMode) bits.push(`${t('阅读模式')}：${escapeHtml(m.readingMode)}`)
+    if (m.style) bits.push(`${t('风格')}：${escapeHtml(styleLabel(m.style))}`)
+    const comm = m.communication || {}
+    return (
+      `<div class="wd-outline-plan">` +
+        `<b>${t('规划（来自 ppt-master 的 Strategist）')}</b>` +
+        (bits.length ? `<span class="wd-gen-hint">${bits.join(' · ')}</span>` : '') +
+        (comm.core_message ? `<div class="wd-gen-hint">${t('核心信息')}：${escapeHtml(comm.core_message)}</div>` : '') +
+        (comm.audience ? `<div class="wd-gen-hint">${t('受众')}：${escapeHtml(comm.audience)}</div>` : '') +
+      `</div>`
+    )
+  }
+
   function outlineRow(page: OutlinePage, i: number): string {
     const kinds = OUTLINE_KINDS.map((k) => `<option value="${k}"${k === page.kind ? ' selected' : ''}>${escapeHtml(kindLabel(k))}</option>`).join('')
+    /* 数据页给一行提示：数据在哪儿、生成时会变成什么。 */
+    const dataHint = page.kind === 'table' && page.table
+      ? `<div class="wd-outline-data">${escapeHtml(t('表格数据'))}：${page.table.columns.length} ${escapeHtml(t('列'))} × ${page.table.rows.length} ${escapeHtml(t('行'))} · ${escapeHtml(t('生成时换成真表格（可编辑、可改数）'))}</div>`
+      : page.kind === 'chart' && page.chart
+        ? `<div class="wd-outline-data">${escapeHtml(t('图表数据'))}：${page.chart.categories.length} ${escapeHtml(t('个分类'))} × ${page.chart.series.length} ${escapeHtml(t('个系列'))} · ${escapeHtml(t('生成时换成真图表（可编辑、可改数）'))}</div>`
+        : ''
+    /* 规划理由（只读）：这一页要让听众有什么变化、页内的语义关系、节奏标签。
+       它们来自上游 design_spec §IX —— 人在这里看到的是「为什么排成这样」。 */
+    const planHint = page.audience_move
+      ? `<div class="wd-outline-planline">${escapeHtml(t('听众变化'))}：${escapeHtml(page.audience_move)}` +
+        (page.rhythm ? ` · ${escapeHtml(t('节奏'))}：${escapeHtml(page.rhythm)}` : '') + `</div>`
+      : ''
     return (
       `<div class="wd-outline-row" data-i="${i}">` +
         `<div class="wd-outline-rowhead">` +
@@ -306,6 +410,8 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
           `</span>` +
         `</div>` +
         `<textarea class="ol-points" rows="2" placeholder="${escapeAttr(t('每行一条要点'))}">${escapeHtml(page.points.join('\n'))}</textarea>` +
+        dataHint +
+        planHint +
         `<input class="ol-note" type="text" value="${escapeAttr(page.note || '')}" placeholder="${escapeAttr(t('演讲备注（可选）'))}">` +
       `</div>`
     )
@@ -313,14 +419,31 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
 
   function readOutlineFromDom(): OutlinePage[] {
     const out: OutlinePage[] = []
-    el.querySelectorAll<HTMLElement>('.wd-outline-row').forEach((row) => {
+    el.querySelectorAll<HTMLElement>('.wd-outline-row').forEach((row, i) => {
       const kind = row.querySelector<HTMLSelectElement>('.ol-kind')!.value
       const title = row.querySelector<HTMLInputElement>('.ol-title')!.value.trim()
       const points = row.querySelector<HTMLTextAreaElement>('.ol-points')!.value
         .split('\n').map((s) => s.replace(/^\s*[-*•]\s*/, '').trim()).filter(Boolean)
       const note = row.querySelector<HTMLInputElement>('.ol-note')!.value.trim()
       if (!title) return
-      out.push({ kind, title, points, ...(note ? { note } : {}) })
+      const page: OutlinePage = { kind, title, points }
+      /* 数据页的**数据要原样带过去**：编辑器改的是标题与要点，表格的行列、
+         图表的分类与系列不在输入框里 —— 但它们是第 2 阶段换成真表格 / 真图表
+         的唯一依据，丢了这一页就退化成一张画出来的图。 */
+      const src = result && result.outline[i]
+      if (src && src.table) page.table = src.table
+      if (src && src.chart) page.chart = src.chart
+      /* 规划字段也要带过去：服务端据此重渲染 design_spec（人改了标题与要点，
+         但「这一页要让听众有什么变化」仍然是这一页的理由）。 */
+      if (src) {
+        if (src.audience_move) page.audience_move = src.audience_move
+        if (src.relationships) page.relationships = src.relationships
+        if (src.composition) page.composition = src.composition
+        if (src.core_message) page.core_message = src.core_message
+        if (src.rhythm) page.rhythm = src.rhythm
+      }
+      if (note) page.note = note
+      out.push(page)
     })
     return out
   }
@@ -390,9 +513,10 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
     const btn = el.querySelector<HTMLButtonElement>('.wd-gen-build')!
     const back = el.querySelector<HTMLButtonElement>('.wd-gen-back')!
     const log = el.querySelector<HTMLElement>('.wd-gen-log')!
-    /* 「由模型设计版面」走流式：逐页的进度、校验原因、重试都推到右边的日志里。
-       模板路线不流式（本来就快），但也写一条，免得两条路线的界面行为不一致。 */
-    const designMode = !!el.querySelector<HTMLInputElement>('.wd-gen-designmode')?.checked
+    /* 主线：ppt-master 逐页设计（流式，逐页的进度与校验原因推到右栏）。
+       服务端没有 Python 编译器时自动走模板路线 —— 少的是原生表格/图表与风格，
+       所以要把话说清楚，不能让人以为拿到的是同一种东西。 */
+    const designMode = canDesign()
     if (log) {
       log.innerHTML = ''
       log.removeAttribute('hidden')
@@ -409,7 +533,12 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
             summary: summaryText,
             keyPoints: result.keyPoints,
             theme,
+            style,
             size: api.size(),
+            language,
+            /* 第 1 阶段的计划：服务端据此重渲染 design_spec / spec_lock，
+               并给原生对象定 key。 */
+            plan: result.plan,
           }, (ev) => appendDesignLog(log, ev))
         : await generateNativeDeck({
             outline,
@@ -418,7 +547,9 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
             summary: summaryText,
             keyPoints: result.keyPoints,
             theme,
+            style,
             size: api.size(),
+            language,
           })
       /* 服务端已经写完 .pptx 并读回来了；这一步是把它装进编辑器。 */
       btn.textContent = t('正在渲染可编辑稿…')
@@ -429,7 +560,11 @@ export function createWizard(api: WizardApi, initialStatus: ServerStatus): Wizar
         slides: built.slides,
         warnings: built.warnings,
         native: built.native
-          ? { bytes: built.native.bytes, editable: built.native.editable }
+          ? {
+              bytes: built.native.bytes,
+              editable: built.native.editable,
+              nativeObjects: built.native.nativeObjects || [],
+            }
           : undefined,
       })
       if (!ok) throw new Error(t('生成结果不是可用文档'))
@@ -498,13 +633,6 @@ function appendDesignLog(host: HTMLElement | null, ev: DesignEvent): void {
   row.textContent = text
   host.appendChild(row)
   host.scrollTop = host.scrollHeight
-}
-
-/** 这份稿子要不要走模板路线：含表格 / 图表 / 数字页时，模板路线能出**真表格、真图表**
-    （设计路线产出的是 SVG 派生的形状，没有这些语义元素），所以默认交给模板路线；
-    纯文字稿子才默认走设计路线（视觉优先）。用户可以随时改。 */
-function hasDataPages(outline: { kind?: string }[] | undefined): boolean {
-  return !!(outline || []).some((p) => /^(table|chart|stats|timeline)$/.test(String(p && p.kind)))
 }
 
 function themeChip(id: GenTheme, active: boolean): string {

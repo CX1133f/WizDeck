@@ -168,21 +168,24 @@ try {
   check('表格是真表格元素（不是图片）', !!(doc && doc.tables >= 1), JSON.stringify(doc))
   check('图表是真图表元素', !!(doc && doc.charts >= 1), JSON.stringify(doc))
 
-  /* two-col 在编辑器里是真的并排两栏 */
-  const twoCol = await cdp.evaluate(`(() => {
+  /* 主线是 ppt-master 逐页设计：页面由模型写的 SVG 量出来，所以要看的是
+     「元素有真实坐标、表格图表是真对象」，而不是模板路线那种 layout 槽位。
+     找的是用户刚改过标题的那一页 —— 它一定在稿子里。 */
+  const editedPage = await cdp.evaluate(`(() => {
     const d = window.wizdeck && window.wizdeck.doc;
     if (!d) return null;
-    const s = (d.slides || []).find((sl) => (sl.elements || []).some((e) => String(e.html || '').includes('两条并行的线')));
-    if (!s) return { found: false };
-    const els = (s.elements || [])
-      .filter((e) => e.type === 'text' && (String(e.html || '').includes('现状靠人工排期') || String(e.html || '').includes('流程固化')))
-      .map((e) => ({ x: e.x, y: e.y, w: e.w }));
-    return { found: true, els };
+    const s = (d.slides || []).find((sl) => (sl.elements || []).some((e) => String(e.html || '').includes('用户改过的标题')));
+    if (!s) return { found: false, titles: (d.slides || []).map((sl) => (sl.elements || []).map((e) => String(e.html || '')).join('|')).slice(0, 12) };
+    const els = (s.elements || []).filter((e) => e.type === 'text');
+    return {
+      found: true,
+      count: els.length,
+      positioned: els.every((e) => ['x', 'y', 'w', 'h'].every((p) => Number.isFinite(e[p]))),
+    };
   })()`)
-  check('两栏页进了编辑器', !!(twoCol && twoCol.found), JSON.stringify(twoCol))
-  check('两栏是并排的（x 不同、y 相同）',
-    !!(twoCol && twoCol.els && twoCol.els.length === 2 && twoCol.els[0].x !== twoCol.els[1].x && twoCol.els[0].y === twoCol.els[1].y),
-    twoCol && JSON.stringify(twoCol.els))
+  check('改过标题的那一页进了编辑器', !!(editedPage && editedPage.found), JSON.stringify(editedPage))
+  check('页面上是模型写的版面（有真实坐标的可编辑元素）',
+    !!(editedPage && editedPage.count >= 1 && editedPage.positioned), JSON.stringify(editedPage))
 
   /* ── 3. 服务端真的有一份课件 ────────────────────────────────────────── */
   console.log('\n— 服务端落库 —')

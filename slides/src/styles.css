@@ -3373,6 +3373,33 @@ input.ed-toggle { width: 16px; height: 16px; accent-color: var(--accent); cursor
 .wd-outline-rowbtns button:hover { color: var(--accent-ink); border-color: var(--accent-300); }
 .wd-outline-row .ol-points { margin: 6px 0 0; font-size: 12.5px; line-height: 1.55; }
 .wd-outline-row .ol-note { margin: 6px 0 0; font-size: 12px; }
+/* 数据页的提示：告诉用户「这一页的数据在，生成时会变成真表格 / 真图表」。 */
+.wd-outline-data {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--accent-ink);
+  background: var(--accent-050);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+/* 规划摘要与每页的规划理由：让人看见「为什么排成这样」，
+   而不是只看见一张可以改的清单。 */
+.wd-outline-plan {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.wd-outline-plan > b { display: block; font-size: 12px; color: var(--ink); }
+.wd-outline-plan .wd-gen-hint { display: block; font-size: 11.5px; line-height: 1.55; margin-top: 3px; }
+.wd-outline-planline {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
 .wd-outline-tools { display: flex; gap: 8px; margin: 12px 0 4px; }
 
 /* 大纲一长，主按钮会被推到面板下方 —— 它是这一步唯一要做的事，吸底。 */
@@ -3759,14 +3786,38 @@ input.ed-toggle { width: 16px; height: 16px; accent-color: var(--accent); cursor
    挤到右栏会变成一列看不清的短行。 */
 .wd-gen-mode {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
   margin: 10px 0 0;
   font-size: 13px;
   color: var(--ink-2);
-  cursor: pointer;
 }
+.wd-gen-mode b { color: var(--ink); font-weight: 600; }
+.wd-gen-mode .wd-gen-hint { margin: 0; }
 .wd-gen-mode input { accent-color: var(--accent-solid); }
+
+/* ── 风格选择（ppt-master 的 style 工作区）────────────────────────────────   风格 = 一套沟通方法 + 视觉默认值，不是模板。这里只给名字、方法与自带色板，
+   让用户在生成前就知道「这份稿子会按哪套方法讲」。 */
+.wd-gen-styleinfo {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+  line-height: 1.55;
+}
+.wd-gen-stylehead { font-weight: 600; color: var(--ink); }
+.wd-gen-styleswatch {
+  display: flex;
+  gap: 4px;
+  margin: 6px 0 2px;
+}
+.wd-gen-styleswatch i {
+  width: 22px;
+  height: 12px;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  display: inline-block;
+}
 .wd-gen-log {
   margin-top: 10px;
   max-height: 240px;

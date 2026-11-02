@@ -140,6 +140,21 @@ export interface ServerStatus {
   version?: string
   /** 前端产物是否由后端托管（否则是单文件外壳直开） */
   served?: boolean
+  /** ppt-master 的风格目录（服务端与生成时用的是同一批） */
+  styles?: GenStyleInfo[]
+}
+
+/** 一套风格：方法 + 视觉默认值，来自 ppt-master 的 style 工作区。 */
+export interface GenStyleInfo {
+  id: string
+  name: string
+  summary: string
+  keywords: string[]
+  /** 自带色板的六种色（预览用） */
+  palette: string[]
+  /** 有没有自带色板；没有就是沿用品牌配色 */
+  hasPalette: boolean
+  mode?: string
 }
 
 interface HealthPayload {
@@ -150,6 +165,8 @@ interface HealthPayload {
   python: { ok: boolean }
   convert: { ok: boolean; error: string }
   features: { generate: boolean; pptxImport: boolean; pptxExport: boolean; pptxNative: boolean }
+  /** ppt-master 的风格目录（14 套 style 工作区） */
+  styles?: GenStyleInfo[]
   auth: { required: boolean }
 }
 
@@ -182,6 +199,7 @@ export async function serverStatus(force = false): Promise<ServerStatus> {
         aiModel: h.ai && h.ai.ok ? h.ai.model : '',
         aiHost: h.ai && h.ai.ok ? h.ai.host : '',
         aiSource: (h.ai && h.ai.source) || 'none',
+        styles: Array.isArray(h.styles) ? h.styles : [],
         reason: convertOk ? undefined : (h.convert && h.convert.error) || undefined,
       }
     }
@@ -268,6 +286,10 @@ export interface OutlineRequest {
   tone?: string
   language?: string
   brief?: string
+  /** 风格：ppt-master 的 style id。第 1 阶段就要知道它 ——
+   *  风格决定的���只是「怎么画」，还有「怎么讲」。 */
+  style?: string
+  size?: { width: number; height: number }
 }
 
 export interface OutlinePage {
@@ -275,6 +297,24 @@ export interface OutlinePage {
   title: string
   points: string[]
   note?: string
+  /** 表格页的数据（列 + 行）：第 2 阶段由引擎换成 PowerPoint 的真表格 */
+  table?: { columns: string[]; rows: string[][] }
+  /** 图表页的数据（分类 + 系列）：第 2 阶段由引擎换成 PowerPoint 的真图表 */
+  chart?: { type: string; categories: string[]; series: Array<{ name: string; values: number[] }> }
+  /** 规划字段（上游 design_spec §IX 的机器可读投影）：
+   *  audience_move = 听众看这一页前后有什么变化；relationships = 页内语义关系；
+   *  composition = 宏观构图意图；rhythm = 节奏标签（anchor / dense / breathing）。 */
+  audience_move?: string
+  relationships?: string
+  composition?: string
+  core_message?: string
+  rhythm?: string
+}
+
+/** 规划产物：上游语法的两份 Markdown（design_spec.md / spec_lock.md）。 */
+export interface PlanSpec {
+  design: string
+  lock: string
 }
 
 export interface OutlineResult {
@@ -286,6 +326,25 @@ export interface OutlineResult {
   model: string
   warnings: string[]
   material?: { chars: number; truncated: boolean }
+  /** 上游语法的规划产物（人可读；生成时服务端会按人的改动重渲染） */
+  spec?: PlanSpec
+  /** 机器可读的计划：第 2 阶段要拿它定原生对象的 key */
+  plan?: unknown
+  /** 规划摘要：叙事模式、阅读模式、沟通契约 */
+  planMeta?: {
+    mode: string
+    readingMode: string
+    style: string
+    designStyle: string
+    communication: {
+      audience?: string
+      communication_intent?: string
+      audience_outcome?: string
+      core_message?: string
+      delivery_context?: string
+      artifact_afterlife?: string
+    }
+  }
 }
 
 export function generateOutline(req: OutlineRequest): Promise<OutlineResult> {
@@ -297,6 +356,8 @@ export function generateOutline(req: OutlineRequest): Promise<OutlineResult> {
     tone: req.tone || '',
     language: req.language || '',
     brief: req.brief || '',
+    style: req.style || '',
+    size: req.size,
   }, TIMEOUT.outline)
 }
 
@@ -310,8 +371,14 @@ export interface DeckRequest {
   keyPoints?: string[]
   /** 主题预设名（ink / dusk / paper）；空串用编辑器默认主题 */
   theme?: string
+  /** 风格：ppt-master 的 style id（mbb-consulting / science-explainer…）；空 = 不用风格 */
+  style?: string
   /** 当前文稿的页面尺寸：数据页画框按它缩放 */
   size?: { width: number; height: number }
+  /** 内容语言（显示用的标签）；服务端会翻成 BCP-47 写进上游的锁 */
+  language?: string
+  /** 第 1 阶段的机器可读计划：服务端据此重渲染 spec/lock，并定原生对象的 key */
+  plan?: unknown
 }
 
 export interface DeckResult {
@@ -333,6 +400,7 @@ export function generateDeck(req: DeckRequest): Promise<DeckResult> {
     summary: req.summary || '',
     keyPoints: req.keyPoints || [],
     theme: req.theme || '',
+    style: req.style || '',
     size: req.size || null,
   }, TIMEOUT.deck)
 }
@@ -349,6 +417,12 @@ export interface NativeDeckInfo {
   download: string
   export?: { carried?: number; approximated?: number; dropped?: number }
   import?: { carried?: number; approximated?: number; dropped?: number }
+  /** 这一稿里真正变成原生对象的那些（表格 / 图表） */
+  nativeObjects?: Array<{ kind: string; id: string }>
+  /** 产物核验：包里到底有几个真表格 / 真图表 / 真公式 */
+  inspected?: { slides?: number; tables?: number; charts?: number; formulas?: number; textBoxes?: number }
+  /** 用的哪套风格（ppt-master style） */
+  style?: string
 }
 
 /** 设计路线流式事件：服务端逐条推，界面逐条显示在右栏。 */
@@ -377,7 +451,12 @@ export async function designDeckStream(
       summary: req.summary || '',
       keyPoints: req.keyPoints || [],
       theme: req.theme || '',
+      style: req.style || '',
       size: req.size || null,
+      language: req.language || '',
+      /* 第 1 阶段的计划：服务端据此重渲染 design_spec / spec_lock，
+         并用上游的 page-context 切出这一页的 brief。 */
+      plan: req.plan || null,
     }),
   })
   if (!res.ok || !res.body) {
@@ -422,6 +501,9 @@ export async function designDeckStream(
       width: designed.width,
       height: designed.height,
       download: String(designed.download || ''),
+      nativeObjects: Array.isArray(designed.nativeObjects) ? designed.nativeObjects : [],
+      inspected: designed.inspected || undefined,
+      style: designed.style || '',
     },
   }
 }
@@ -444,16 +526,18 @@ export function generateNativeDeck(req: DeckRequest): Promise<NativeDeckResult> 
     summary: req.summary || '',
     keyPoints: req.keyPoints || [],
     theme: req.theme || '',
+    style: req.style || '',
     size: req.size || null,
+    language: req.language || '',
   }, TIMEOUT.nativeDeck)
 }
 
 /**
- * 第 2 阶段（设计路线）：大纲 → **模型逐页写合同 SVG** → ppt-master 编译 → 可编辑文档。
+ * 第 2 阶段（主线）：大纲 → **模型逐页写合同 SVG** → ppt-master 编译 → 可编辑文档。
  *
  * 与 generateNativeDeck 的差别只有「谁决定版面」：那边由服务端 expandDoc 确定性
  * 排版（快、稳，但观感是模板的）；这边模型逐页写绝对坐标 SVG（慢，每页 1~2 次
- * 上游调用，但版面由模型判断，并能出真公式与 custGeom 自由曲线）。
+ * 上游调用），而**引擎保证原生性**：数据页会被换成 PowerPoint 的真表格 / 真图表。
  *
  * 返回形状与原生路线一致（native 字段），调用方可以互换使用。
  */
@@ -465,7 +549,10 @@ export async function designDeck(req: DeckRequest): Promise<NativeDeckResult> {
     summary: req.summary || '',
     keyPoints: req.keyPoints || [],
     theme: req.theme || '',
+    style: req.style || '',
     size: req.size || null,
+    language: req.language || '',
+    plan: req.plan || null,
   }, TIMEOUT.designDeck)
   const designed = res.designed || {}
   return {
