@@ -1,8 +1,8 @@
 # server/ — WizDeck 后端
 
-前后端一体的演示引擎的服务端：**输入材料 → 自动总结 → 可编辑大纲 → 生成原生
-`.pptx` → 回读成可编辑稿 → 再导出原生 PPTX**。前端在 `slides/`，编译成普通静态
-站点（`slides/dist-web`），由这台服务托管；不再有「本地桥」。
+前后端一体的演示引擎的服务端：**输入材料 → 规划（ppt-master 的 Strategist）→
+可编辑大纲 → 生成原生 `.pptx` → 回读成可编辑稿 → 再导出原生 PPTX**。前端在
+`slides/`，编译成普通静态站点（`slides/dist-web`），由这台服务托管；不再有「本地桥」。
 
 一句话的设计目标：**核心是纯模块，HTTP 只是薄薄一层**。所以它既能独立跑，
 也能直接挂进 TeacherWiz 的现有后端，而不是在旁边再起一个孤岛。
@@ -66,8 +66,17 @@ const pipeline = createPipeline({
   ai: { provider: teacherwizModelGateway }, // { complete(messages, opts) }
 })
 
-const outline = await pipeline.outline({ material, pages: 9, audience: '家长' })
-const built = await pipeline.deck({ outline: outline.outline, size: { width: 1280, height: 720 } })
+/* 第 1 阶段：材料 → ppt-master 的规划产物 */
+const planned = await pipeline.strategist({
+  material, pages: 9, audience: '家长', style: 'mbb-consulting',
+})
+// planned.outline     可编辑的大纲（roster 的投影）
+// planned.designSpec  上游语法的 design_spec.md
+// planned.specLock    上游语法的 spec_lock.md
+// planned.plan        机器可读的计划（原生对象的 key 在这里）
+
+/* 第 2 阶段：compact 路线 */
+const built = await pipeline.deck({ outline: planned.outline, size: { width: 1280, height: 720 } })
 
 const convert = await loadConvert({ root: '/path/to/wizdeck', tmpDir: '/tmp/wizdeck' })
 /* compact → 原生 .pptx → 可编辑完整文档 */
@@ -111,9 +120,17 @@ server/
     settings.mjs       网页模型配置（GET / PUT / DELETE / test）
     convert.mjs        导入导出（pptx / 高保真 / 单文件）
   core/                业务（框架无关，可被直接 import）
-    pipeline.mjs       大纲 → 课件；provider 每次生成时重新解析
-    summarize.mjs      材料 → 摘要 + 页级大纲（含词表裁剪）
+    pipeline.mjs       材料 → 规划 → 课件；provider 每次生成时重新解析
+    strategist.mjs     ppt-master 的规划层：沟通契约 / 叙事模式 / roster，
+                       渲染上游语法的 design_spec.md + spec_lock.md
+    spec-schema.mjs    按**上游自己的 JSON schema** 校验那两份产物
+    pptmaster.mjs      上游项目目录（落 spec + svg_output/）与上游 CLI 调用
+    styles.mjs         ppt-master 的 style 工作区目录（14 套）
+    summarize.mjs      材料归一 → 摘要 + 页级大纲（含词表裁剪）
     build-deck.mjs     大纲/模型输出 → compact 课件（版式、画框、降级）
+    design.mjs         模型逐页写合同 SVG → ppt-master 编译 → 原生对象注入
+    native-objects.mjs 槽位 → 真表格 / 真图表载荷（上游 JSON-first 契约）
+    pptx-inspect.mjs   编译产物的原生对象核验（包里数到几个真表格 / 真图表）
     native-deck.mjs    compact → 展开 → 原生 .pptx → 回读成可编辑完整文档
     ai-settings.mjs    网页配置：运行时解析 + data/ai-settings.json（0600）
     ai.mjs             OpenAI 兼容客户端（唯一持有密钥的地方）
@@ -135,17 +152,19 @@ server/
 
 | 方法 | 路径 | 作用 |
 |---|---|---|
-| GET | `/health` | 能力面：模型、Python、转换器、仓库、上限；**不含密钥** |
+| GET | `/health` | 能力面：模型、Python、转换器、仓库、**风格目录**、上限；**不含密钥** |
 | GET | `/settings/ai` | 当前模型配置；只回 `baseUrl/model/keySet/source`，**不回密钥** |
 | PUT | `/settings/ai` | 保存网页模型配置（`apiKey` 留空 = 沿用旧密钥） |
 | DELETE | `/settings/ai` | 清除网页配置，回落到环境变量 / 未配置 |
 | POST | `/settings/ai/test` | 用草稿值测试上游连通性 |
-| POST | `/outlines` | 材料/主题 → 摘要 + 可编辑大纲（第 1 阶段） |
+| POST | `/outlines` | 材料/主题 → **ppt-master 的规划产物**：摘要 + 可编辑大纲 + `design_spec.md` / `spec_lock.md` + 机器可读 `plan` |
 | POST | `/decks` | 大纲 → **compact** 课件并入库；或直接存一份 `doc`（不经模型） |
-| POST | `/decks/native` | 大纲 → 原生 `.pptx` → **完整可编辑文档**并入库（首屏默认） |
+| POST | `/decks/design` | 大纲（+`plan`）→ 模型逐页写版面 → ppt-master 编译 → **完整可编辑文档**（主线） |
+| POST | `/decks/design/stream` | 同上，SSE 逐页推事件（进度 / 校验原因 / 跳过） |
+| POST | `/decks/native` | 大纲 → 原生 `.pptx` → **完整可编辑文档**（无 Python 时的兜底） |
 | GET | `/decks` | 课件列表（`limit` / `offset`，不含 doc） |
 | GET | `/decks/:id` | 一份课件（含 doc） |
-| GET | `/decks/:id/pptx` | 按当前内容导出这份课件的原生 `.pptx` |
+| GET | `/decks/:id/pptx` | 这份课件的原生 `.pptx`：没改过发原件，改过按当前内容重导（响应头 `X-WizDeck-Native`） |
 | PUT | `/decks/:id` | 保存编辑（`doc` / `title`），版本号 +1 |
 | DELETE | `/decks/:id` | 删除 |
 | POST | `/imports/pptx` | `.pptx` → 可编辑文档（零依赖） |
@@ -174,13 +193,21 @@ server/
 
 ### 第 1 阶段：`POST /outlines`
 
+这一步走的是 **ppt-master 的 Strategist**：模型按上游的方法产出沟通契约、叙事模式、
+阅读模式与页面 roster，宿主把它渲染成上游语法的两份 Markdown，再按**上游自己的
+JSON schema** 判定（读上游的 schema 文件，不写镜像规则）。Python 在时额外跑一遍
+上游的 `project_manager.py validate`（退出码 0）。
+
 ```jsonc
 // 请求
 {
   "material": { "text": "……讲稿/笔记/会议记录……", "title": "可选" },
   "topic": "可选：没有材料时的主题",
   "pages": 9,
-  "audience": "家长", "tone": "formal", "language": "zh-Hans", "brief": "必须包含…"
+  "audience": "家长", "tone": "formal", "language": "zh-Hans", "brief": "必须包含…",
+  "theme": "brand|aurora|night|",
+  "style": "mbb-consulting|",              // 可选：ppt-master 的 style 工作区
+  "size": { "width": 1920, "height": 1080 }
 }
 // 响应
 {
@@ -188,11 +215,32 @@ server/
   "title": "整套标题",
   "summary": "3–5 句总结",
   "keyPoints": ["…"],
-  "outline": [ { "kind": "cover", "title": "…", "points": [], "note": "可选" } ],
+  "outline": [ { "kind": "cover", "title": "…", "points": [], "note": "可选",
+                 "audience_move": "听众看前看后的变化",
+                 "relationships": "页内语义关系",
+                 "core_message": "这一页的核心信息",
+                 "rhythm": "anchor|dense|breathing" } ],
   "pages": 9,
   "model": "qwen3-max",
   "warnings": ["大纲里有一页的页型「timeline」不在词表里，已按要点页处理"],
-  "material": { "chars": 5321, "truncated": false }
+  "material": { "chars": 5321, "truncated": false },
+
+  /* 上游语法的规划产物（两份 Markdown） */
+  "spec": {
+    "design": "<!-- ppt-master-schema: design-spec/v1 -->\n## I. …",
+    "lock":  "<!-- ppt-master-schema: spec-lock/v1 -->\n## canvas …"
+  },
+  /* 机器可读的计划：第 2 阶段要拿它定原生对象的 key（Native-ready 映射） */
+  "plan": {
+    "project_name": "…",
+    "mode": "pyramid|narrative|instructional|showcase|briefing",
+    "reading_mode": "text|balanced|presentation",
+    "communication": { "communication_intent": "…", "audience": "…", "audience_outcome": "…" },
+    "pages": [ { "no": 1, "kind": "cover", "title": "…", "points": [],
+                 "rhythm": "anchor|dense|breathing",
+                 "nativeKey": "p02-table" } ]      // 仅数据页有；= §IX 的 Native-ready
+  },
+  "planMeta": { "mode": "…", "readingMode": "…", "style": "…", "designStyle": "…", "communication": { … } }
 }
 ```
 
@@ -200,8 +248,90 @@ server/
 chart · quote · closing`。不在词表里的会被改成 `bullets` 并记 warning；没标题的
 页整页丢掉；缺封面/结尾由服务端补并说明。
 
-### 第 2 阶段：`POST /decks/native`（默认）
+**`spec` 就是上游那两份文件的内容**（不是宿主的仿写）：`design_spec.md` 的 §I–§X
+与 `spec_lock.md` 的 9 个必填 section（canvas / communication / mode / visual_style /
+colors / typography / icons / page_rhythm / forbidden）。要拿它们直接喂上游的
+`project_manager.py` 或 `svg_quality_checker.py`，不用改写。
 
+**颜色与字号由宿主分配。** `spec_lock` 里的 8 个语义色角色
+（`background / secondary_background / primary / accent / secondary_accent /
+body_text / secondary_text / divider`）与字号刻度，都来自宿主的主题契约 + 选中的
+style，模型**不选 HEX、不选字号**；散文里的色彩倾向只进提示词。
+
+**语言字段要 BCP-47。** 上游的 `primary_language` 只接受 BCP-47（`zh-Hans` 合法，
+`zh` 不合法），所以界面上的语言名会先过一次映射再进 spec —— 界面显示「简体中文」，
+产物里写的是 `zh-Hans`。
+
+### 第 2 阶段（主线）：`POST /decks/design`
+
+请求体与 compact 路线相同，多几个可选字段：
+
+```jsonc
+{ "outline": [...], "title": "…", "summary": "…", "topic": "…",
+  "theme": "brand|aurora|night|",
+  "style": "mbb-consulting|",            // 可选：ppt-master 的 style 工作区
+  "size": { "width": 1920, "height": 1080 },
+  "language": "zh-Hans",                 // 可选：进 spec 的 primary_language
+  "plan": { … }                          // 可选：第 1 阶段拿到的 plan
+}
+```
+
+**`plan` 送回来，人改过的大纲才算数。** 带了 `plan` 时，服务端用
+`applyOutlineEdits(plan, outline)` **以人的版本为准**重渲染 `design_spec.md` /
+`spec_lock.md`，再按上游 schema 复校一遍 —— 不过就返回 `422 spec-invalid` 并列出
+具体原因，不硬上。这是上游那道「Gate 1 再确认」在宿主里的落点：spec 不会和人看到的
+页对不上。`plan.pages[].nativeKey` 同时决定了原生对象的 key（标记组 id 与
+metadata name）。
+
+`style` 取 `GET /health` 里 `styles` 列出的 id（ppt-master 的 14 套 style 工作区）。
+风格不是模板，是一套**沟通方法 + 视觉默认值**：方法层进规划提示词（论证怎么走、
+页面角色、构图 / 密度 / 装饰 / 颜色分工），色板进 `spec_lock`（自带色板的用它自己的，
+没有的沿用品牌配色）。**全篇一致**是硬要求。
+
+**第 2 阶段怎么用上游。** 宿主先把 `design_spec.md` + `spec_lock.md` 落进一个**上游
+项目目录**（同目录再有 `svg_output/`），然后逐页：
+
+1. 调上游 `project_manager.py page-context <dir> P07 --pretty` 切出**结构化页 brief**
+   （`global` = 沟通契约 / 色板 / 字体 / 画布 / 节奏，`page_context.brief_markdown`
+   = 这一页要写什么）。模型写版面前的提示词 = **上游 brief** + **跨页锚点** +
+   **宿主落地要求**（页型 / 数据槽位协议 / `data-pptx-page-role`）三段。
+2. 模型写出合同 SVG，落到项目的 `svg_output/`。
+3. 用**项目模式**跑上游检查器：`svg_quality_checker.py <dir> --stage page --page NN.svg`
+   —— 只有项目模式才会找到同目录的 `spec_lock.md`，**色板 / 字体 / 字号与锁对齐这一整层
+   检查才真正跑起来**（单文件模式跑不到）。没落 spec 时才退回旧的单文件检查。
+4. 原生对象按规划期定好的 key 注入（`data-pptx-replace-with` + 上游 JSON-first 契约：
+   `data-pptx-native-authority="json"` + 坐标齐全的 `<metadata type="application/json">`，
+   表用 `ppt-master.semantic-table.v2`）。
+
+数据页的处理是这条路的关键：**模型只决定版面，引擎保证原生性**。模型在版面上留出
+一个约定 id 的数据区（`wizdeck-native-slot`），引擎拿大纲里的数据（第 1 阶段就带
+出来了）把它换成 PowerPoint 的**真表格 / 真图表**（`data-pptx-replace-with` +
+JSON 载荷），编译后包里真的有 `<a:tbl>` 与图表部件（含可编辑的内嵌工作簿）。
+
+响应：
+
+```jsonc
+{
+  "ok": true, "id": "dk_…", "doc": { "format": "wizdeck/slides", "slides": [...] },
+  "slides": 9, "warnings": ["原生对象：1 个真表格、1 个真图表（在 PowerPoint 里可编辑、可改数）"],
+  "designed": {
+    "style": "mbb-consulting",
+    "nativeObjects": [{ "kind": "table", "id": "p02-table", "box": { … } }],
+    "inspected": { "slides": 9, "tables": 1, "charts": 1, "formulas": 0, "textBoxes": 26 },
+    "download": "/api/v1/decks/dk_…/pptx"
+  }
+}
+```
+
+`inspected` 是**产物核验**：包里的原生对象自己数一遍（编译过了不等于原生对象落下
+来了）。单页校验不过就把原因回喂重试一次，仍不过就剔除该页并写进 `warnings`，
+不让整批失败。`POST /decks/design/stream` 是同一条链的 SSE 版本，事件有
+`stage / page-start / page-invalid / page-native / page-ok / page-skipped /
+page-error / done / error`。
+
+### 第 2 阶段（兜底）：`POST /decks/native`
+
+**只在服务端没有 Python 编译器时走这条**（界面会说明当前走的是哪条、少了什么）。
 请求体与 compact 路线相同：
 
 ```jsonc
@@ -233,6 +363,19 @@ chart · quote · closing`。不在词表里的会被改成 `bullets` 并记 war
 用户可见的 `warnings`。转换器不可用时返回 `503 converter-missing`，不会退回
 「假装生成成功」。
 
+### 下载原件：`GET /decks/:id/pptx`
+
+生成时那份原生 `.pptx` 会**原样存下来**（与 JSON 并排放在数据目录里）。下载时：
+
+- 文档**没改过**（版本号与生成时一致）→ 直接发那份原件，字节级相同，
+  响应头 `X-WizDeck-Native: ppt-master`；
+- **改过了** → 原件过期，按当前内容重新导出（零依赖写入器），
+  响应头 `X-WizDeck-Native: zero-dependency`。
+
+改过的稿子要高保真，走编辑器里的「导出为 PowerPoint」：那边在浏览器里量过版面，
+再交给 ppt-master 编译（真公式走那条）。换存储实现时若不实现 `putNative` /
+`getNative`，下载直接退回按当前文档导出，功能不受影响。
+
 ### compact 路线：`POST /decks`
 
 同一条生成链，但不写 `.pptx`；返回的 `doc` 是 **compact 文档**（`"compact": true`，
@@ -253,8 +396,8 @@ chart · quote · closing`。不在词表里的会被改成 `bullets` 并记 war
 
 `error` 稳定可分支，`detail` 是给人看的一句话。状态码是有意义的：
 `400` 输入不合规 · `401` 需要令牌 · `402` 额度用尽 · `404` 没有这个资源 ·
-`413` 体太大 · `415` 类型不对 · `422` 转换失败 · `429` 上游限流 ·
-`503` 能力缺失（没配模型 / 没装 Python / 转换器没打出来）。
+`413` 体太大 · `415` 类型不对 · `422` 转换失败 / 规划产物没过校验（`spec-invalid`）·
+`429` 上游限流 · `503` 能力缺失（没配模型 / 没装 Python / 转换器没打出来）。
 
 上游报文的原文**只进服务端日志**：界面那行只有几百像素宽，给它一整段英文 JSON
 等于什么都没说。

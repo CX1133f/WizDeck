@@ -1,7 +1,7 @@
 {
   "name": "wizdeck",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "license": "MIT",
   "description": "WizDeck —— 前后端一体的演示引擎：输入材料自动总结成稿，原生编辑，导出原生 PPTX",
   "type": "module",
@@ -23,6 +23,8 @@
     "test:hifidelity": "node scripts/test-hifidelity-export.mjs",
     "test:generate": "node scripts/test-generate.mjs",
     "test:generate-ui": "node scripts/test-generate-ui.mjs",
+    "test:design-route": "node scripts/test-design-route.mjs",
+    "test:strategist": "node scripts/test-strategist.mjs",
     "convert": "node convert/cli.mjs",
     "rebrand": "node scripts/rebrand-wizdeck.mjs"
   },

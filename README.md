@@ -18,6 +18,32 @@ WizDeck 是一套前后端一体的演示引擎：
 
 ## 版本
 
+### V1.2.0
+
+- **整条链交给 ppt-master**：第 1 阶段换成上游的 **Strategist**（沟通契约六问 + 阅读
+  模式 + 五种叙事模式 + 页面 roster + 每页节奏），产出上游语法的 `design_spec.md` 与
+  `spec_lock.md`；第 2 阶段用上游的 `page-context` 切页 brief、用**项目模式**跑上游
+  检查器。分工仍是「模型写版面、引擎保原生性」。
+- **规划产物可被上游校验**：产物按上游自己的 JSON schema 判定（读它的 schema 文件，
+  不写镜像规则），并额外跑上游的 `project_manager.py validate`（退出码 0）——
+  沟通追溯、章节顺序、锁与 spec 的一致性都在上游那把尺子下。
+- **每页都有理由**：每页带 `Audience move`（听众看前看后的变化）、`Relationships`
+  （页内语义关系）与节奏标签（anchor / dense / breathing）——「为什么排成这样」看得见。
+- **人改完大纲，spec 不会过期**：第 2 阶段以人改过的版本为准重渲染两份 spec 并复校，
+  模型的页提示同时带着上游 brief 与宿主的权威内容（页序 / 标题 / 要点）。
+- **原生对象对齐上游契约**：key 在规划期就定好（`Native-ready` 映射），数值列右对齐，
+  表头底色与字色写进载荷；数据撑不起的页降级成要点页并说明，内容一行不丢。
+- **一条主线**：生成走 ppt-master（模型逐页写版面 → 引擎注入原生对象 → 编译器出
+  原生 PPT → 回读进 Bento 编辑器）；模板路线降级为「服务端没有 Python 编译器」时的兜底。
+- **风格目录**：接上 ppt-master 的全套 **14 套 style 工作区**（论证方法 + 视觉默认值），
+  生成前可挑，**并且风格从大纲阶段就参与**（它决定的不只是「怎么画」，还有「怎么讲」）；
+  自带色板的风格用它自己的色板，没有的沿用品牌配色。
+- **原件与导出**：生成时那份 ppt-master 编译出来的 `.pptx` 原样存下来，没改过就原样
+  发出（响应头标明 `ppt-master`）；编辑器里「导出为 PowerPoint」也优先走 ppt-master
+  （原生公式），没有 Python 才回落零依赖写入器。
+- **回归 13 组**：新增「主线（ppt-master 生成原生 PPT + 风格 + 原生对象）」与
+  「规划阶段（Strategist → design_spec / spec_lock）」。
+
 ### V1.1.0
 
 - **前后端架构**：新增 `server/`（零依赖 HTTP + 框架无关核心），移除 `bridge/`。
@@ -50,18 +76,26 @@ WizDeck 是一套前后端一体的演示引擎：
 
 | 你想要 | 走哪条路 | 需要什么 |
 |---|---|---|
-| 从材料/主题出稿 | `POST /api/v1/outlines` → `POST /api/v1/decks/native` | 一个模型（OpenAI 兼容）+ 转换器 |
+| 从材料/主题出稿 | `POST /api/v1/outlines` → `POST /api/v1/decks/design` | 一个模型（OpenAI 兼容）+ Python 编译器 + 转换器 |
+| 同上但要流式看进度 | `POST /api/v1/decks/design/stream` | 同上（SSE 逐页推事件） |
+| 没有 Python 时的兜底 | `POST /api/v1/decks/native` | 一个模型 + 转换器 |
+| 挑一套 ppt-master 风格 | 请求里带 `style: "mbb-consulting"` | 同上；`GET /api/v1/health` 列出全部 14 套 |
+| 拿到规划产物本身 | `POST /api/v1/outlines` 的 `spec` / `plan` | 同上；`spec` 是上游语法的 `design_spec.md` + `spec_lock.md` |
 | 打开 `.pptx` 继续改 | `POST /api/v1/imports/pptx` | 装好依赖（esbuild 随 vite 来） |
 | 导出原生 `.pptx` | `POST /api/v1/exports/pptx` | 同上（真表格 / 真图表 / 真文本框） |
 | 导出带**原生公式**的 `.pptx` | `POST /api/v1/exports/pptx-native` | Python + `python-pptx`（可选） |
 | 导出单文件 `.wizdeck.html` | `POST /api/v1/exports/html` | 构建过单文件外壳 |
 | 在我的系统里调这些能力 | `import server/core/*` | 什么都不用 |
 
-两条 PPTX 导出路线**并存**，不是二选一：
+**两条 PPTX 导出路线并存**，不是二选一：
 
 - **零依赖路线**随时可用，产出真表格、真图表、真文本框，但公式落成文字（报告里
   会写 `formula-as-latex`，明说这件事）；
 - **高保真路线**要服务端的 Python 编译器，多买到**原生公式**与 custGeom 路径。
+
+**生成也分两条**，但优先级是明确的：主线是 ppt-master（模型写版面 + 引擎保证
+原生性），模板路线（`/decks/native`）只在服务端**没有 Python 编译器**时兜底 ——
+界面会直接说明当前走的是哪条、少了什么。
 
 ---
 
@@ -99,36 +133,72 @@ export WIZDECK_AI_MODEL=gpt-4o-mini
 
 ---
 
-## 三、生成是怎么走的（两阶段 + 原生回读）
+## 三、生成是怎么走的（整条链交给 ppt-master）
 
 ```
-材料 / 主题 ─▶ ① 总结 + 大纲 ─▶（人改大纲）─▶ ② 写成每页内容 ─▶ 原生 .pptx ─▶ 回读
-               摘要/关键结论/页型/要点          十种页型的字段与上限        真表格/真图表      可编辑稿
+材料 / 主题 ─▶ ① 规划（ppt-master 的 Strategist）─▶（人改大纲）─▶ ② 模型逐页写版面 ─▶ 原生 .pptx ─▶ 回读
+                沟通契约 / 叙事模式 / 阅读模式            合同 SVG + 数据页槽位        真表格/真图表      可编辑稿
+                + design_spec.md / spec_lock.md
+                + 页面 roster：页型 / 要点 / 数据 / 节奏 / 每页的理由
 ```
+
+**整条链都在 ppt-master 的方法里。** 第 1 阶段不再用宿主自己那套「摘要 + 十页型
+大纲」提示词：模型按上游 Strategist 的方法产出**沟通契约**（这份稿子要达成什么、
+给谁看、希望听众看完发生什么变化）、**叙事模式**（`pyramid` / `narrative` /
+`instructional` / `showcase` / `briefing`）、**阅读模式**、以及**页面 roster**
+（每页的页型、要点、数据、节奏标签，和「听众看前看后的变化」）。宿主把这份计划
+渲染成上游语法的两份 Markdown —— `design_spec.md` 与 `spec_lock.md` —— 再**按上游
+自己的 JSON schema 判定**（读它的 schema 文件，不写镜像规则）；Python 在时额外跑
+一遍上游的 `project_manager.py validate`（退出码 0）。交给人的那份可编辑大纲，是
+§IX roster 的机器可读投影。
 
 **为什么要分两步。** 长材料一步出稿时，模型会把注意力花在排版上，材料后半段被
 丢掉，而用户看不到它到底理解了什么。把「理解」单独做成一步、结果摆出来让人改，
 才是「自动总结」真正的用处。
 
-**为什么中间要过一遍原生 PPT。** 用户最终要拿走的是一份 PowerPoint，而不是一段
-只存在于浏览器里的 JSON。第 2 阶段把内容排好版、写成真正的 `.pptx`，再用同一个
-转换器读回来；编辑器打开的就是文件里的东西，表格是 `TableElement`、图表是
+**人改完大纲，spec 不会过期。** 第 2 阶段把 `plan` 与（人改过的）`outline` 一起
+送回来，服务端**以人的版本为准**重渲染 `design_spec.md` / `spec_lock.md` 并复校
+（不过就报 422，不硬上）—— 上游那道「Gate 1 再确认」在宿主里落成了代码，spec 不
+会和人看到的页对不上。
+
+**每页的提示词是三段。** ① **上游的页 brief**（`page-context` 从 §IX 与锁里切出来
+的：这页要讲什么、听众要有什么变化、本页节奏）；② **宿主的权威内容**（页序 / 页标题
+/ 核心信息 / 要点，以人改过的大纲为准 —— 上游 brief 是投影，人改的那份才是准的；没有
+Python 拿不到 brief 时，它更是模型唯一拿得到的内容）；③ **宿主的落地要求**（页型 /
+数据槽位协议 / `data-pptx-page-role`）。上游管「这页讲什么」，宿主管「这页怎么落地」。
+
+**为什么第 2 阶段也交给 ppt-master。** 用户最终要拿走的是一份 PowerPoint，而不是一段
+只存在于浏览器里的 JSON。第 2 阶段让模型逐页写**合同 SVG**（绝对坐标、可编辑的
+文字与形状），再由 ppt-master 的编译器产出真正的 `.pptx`，最后用同一个转换器
+读回来：编辑器打开的就是文件里的东西，表格是 `TableElement`、图表是
 `ChartElement`，导出时不会另长出一套版式。
 
-- 第 1 阶段的产物是人能读的：整套标题、3–5 句摘要、关键结论、页级大纲。
-- 第 2 阶段只负责「把已定稿的大纲写满」——页数、页型、每页要点都已确定，输出更稳。
-- `POST /decks/native` 是首屏默认路线；`POST /decks` 仍保留 compact 输出，给想自己
-  接渲染器的宿主用。
+**分工：模型决定版面，引擎保证原生性。** 模型只画版面（数据区放哪、多大、周围配
+什么文字）；数据在第 1 阶段就随大纲一起给出，引擎据此把数据区换成 **PowerPoint 的
+真表格 / 真图表**（`data-pptx-replace-with` + JSON 载荷），编译后包里真的有
+`<a:tbl>` 与图表部件（含可编辑的内嵌工作簿）。模型不写 JSON 载荷 —— 载荷缺字段
+会被编译器直接拒，那不是它该操心的。**颜色与字号由宿主分配**：模型不选 HEX、不选
+字号，它只给内容、叙事与版面措辞。
+
+**风格。** 生成前可以挑一套 ppt-master 的 **style 工作区**（14 套）：它不是模板，
+而是一套**沟通方法 + 视觉默认值**（论证怎么走、页面角色词汇、构图 / 密度 / 装饰 /
+颜色分工 / 字体性格）。风格**从第 1 阶段就参与** —— 它决定的不只是「怎么画」，还有
+「怎么讲」；方法层进规划提示词，色板进 `spec_lock`（自带色板的用它自己的，
+没有的沿用品牌配色）。**全篇一致**是硬要求 —— 之前没有这一层，每页各自发挥，
+观感就随机。
+
 - 页型只有十种：`cover · section · bullets · two-col · cards · stats · table ·
   chart · quote · closing`。写错的会被裁掉并**在响应里说明**，不静默修。
+  （上游另有一套页面角色词表 `cover|toc|section|content|ending`，由宿主的页型映射
+  过去，写在每页 SVG 根节点的 `data-pptx-page-role` 上。）
 - **数据页要有成分**：table 至少 3 列 3 行、chart 至少 3 个分类、stats 至少 2 个
   数字。达不到的不出表格/图表页——**降级成要点页，内容一行不丢**，并说明原因。
 - 提示词同时约束模型：先规划再选页型、相邻两页不重样、材料里没有的数据不要硬造、
   没有依据的数字不要编。
 
-表格页与图表页穿过这条链之后仍然是 `TableElement` / `ChartElement`：在浏览器里
-可改，在 `.pptx` 里也是原生对象，不是图片。生成响应里的 `native` 会报出文件大小、
-页数与转换报告；`GET /api/v1/decks/:id/pptx` 可以取回同一份稿子的原生文件。
+生成响应里的 `designed` 会报出**产物核验**：包里数到几个真表格、几个真图表、
+几个真公式；`nativeObjects` 列出这一稿里真正变成原生对象的那些。`GET /api/v1/decks/:id/pptx`
+取回这份稿子的原生文件。
 
 ---
 
@@ -165,7 +235,7 @@ node convert/cli.mjs deck.wizdeck.html --to pptx -o deck.pptx
 
 ```
 server/        后端：零依赖 HTTP + 框架无关核心（见 server/README.md）
-  core/        生成、总结、PPTX 读写、高保真编译、仓库（纯模块）
+  core/        生成、总结、规划（Strategist）、PPTX 读写、高保真编译、仓库（纯模块）
   api/         HTTP 适配层：只做校验与响应形状
   http/        路由、请求体、响应、静态托管
   py/          ppt-master 的两个 Python 入口
@@ -176,8 +246,8 @@ slides/        前端（编辑器 / 放映器 / 演讲者视图 / morph 动画�
 kernel/        跨应用共享运行时（保存 / autosave / CRDT 协同 / 动画 / 图表 / 净化器 / ZIP）
 convert/       PPTX 转换器（读 + 写），零依赖 TypeScript，前后端与 CLI 共用
 vendor/        vendored ppt-master（Python 编译器，MIT）
-scripts/       构建脚本 + 9 组验收
-docs/          本项目文档；upstream-bento/ 与 upstream-wizdeck/ 是上游原始文档
+scripts/       构建脚本 + 13 组验收
+docs/          上游原始文档（upstream-bento/ 与 upstream-wizdeck/）
 legacy/        退役的旧 DOM 编辑器（见下）
 ```
 
@@ -310,7 +380,7 @@ npm run build
 ## 八、测试
 
 ```bash
-npm test                   # 全部 9 组
+npm test                   # 全部 13 组
 npm run test:server        # 接口约定与边角（404/405/413/415、令牌、CORS、分页）
 npm run test:shell         # 前端与外壳冒烟（SPA 托管 / ?deck= / file:// 双击）
 npm run test:brand         # 品牌（单一事实源 / 色板 / 对比度 / 旧色残留）
@@ -319,6 +389,8 @@ npm run test:formula       # 公式导入（OMML 没被降级成图片）
 npm run test:hifidelity    # 高保真导出（合同 SVG → 原生公式；没有 Python 时跳过）
 npm run test:generate      # 两阶段生成（假上游 + 词表裁剪 + 降级 + CRUD）
 npm run test:generate-ui   # 真点一次「材料 → 大纲 → 课件」（无头 Chrome）
+npm run test:design-route  # 主线：风格 + 原生对象 + ppt-master 编译 + 原件下载
+npm run test:strategist    # 规划阶段：Strategist → design_spec / spec_lock（过上游校验）
 ```
 
 | | 验什么 |
@@ -331,6 +403,8 @@ npm run test:generate-ui   # 真点一次「材料 → 大纲 → 课件」（�
 | `scripts/test-hifidelity-export.mjs` | 合同 SVG 的语义标记齐不齐，编译出的 `.pptx` 里有没有原生表格 / 公式 / 图表 |
 | `scripts/test-generate.mjs` | 两阶段接口：摘要、大纲裁剪、真表格/真图表、降级、CRUD、错误分类 |
 | `scripts/test-generate-ui.mjs` | 真点一次：输入材料 → 改大纲 → 成稿进编辑器 → 服务端真有这份课件 |
+| `scripts/test-design-route.mjs` | 主线：14 套风格进提示词、数据页出**真表格真图表**、原件下载、改过后的降级 |
+| `scripts/test-strategist.mjs` | 规划阶段：沟通契约 / 叙事模式 / roster、两份 spec 是上游语法、**过上游 `project_manager.py validate`**、页 brief 来自上游 `page-context` |
 
 每套都**自己起服务、自己造素材**（后端、假上游、PPTX 素材都由测试拉起来），
 不留「要先在后台跑着点什么」的隐式依赖。
