@@ -10,6 +10,7 @@
    里就已经是「可以贴进工单」的信息。
    ========================================================================== */
 import fs from 'node:fs'
+import { styleSummaries } from '../core/styles.mjs'
 
 export function healthHandler(ctx) {
   return async ({ query } = {}) => {
@@ -43,6 +44,9 @@ export function healthHandler(ctx) {
         tried: python.ok ? undefined : (python.tried || []).map((t) => t.reason || 'unusable'),
       },
       convert: { ok: convertOk, error: convertOk ? '' : convert.error || '' },
+      /* 风格目录：ppt-master 的全套 style 工作区（方法 + 视觉默认值）。
+         前端的风格选择器从这里取，**只有这一份** —— 与服务端生成时用的是同一批。 */
+      styles: styleSummaries(config.root, []),
       store: { kind: store.kind, dir: config.dataDir },
       frontend: {
         spa: { dir: config.staticDir, built: spaBuilt },

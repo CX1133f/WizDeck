@@ -35,6 +35,8 @@ const GROUPS = [
   { name: '生成按钮（真点一次）', cmd: ['scripts/test-generate-ui.mjs'] },
   { name: '设计契约（模型写 SVG → ppt-master 编译 → 回读）', cmd: ['scripts/test-design.mjs'] },
   { name: '设计契约的强制执行（越界回喂）', cmd: ['scripts/test-theme.mjs'] },
+  { name: '主线（ppt-master 生成原生 PPT + 风格 + 原生对象）', cmd: ['scripts/test-design-route.mjs'] },
+  { name: '规划阶段（ppt-master 的 Strategist → design_spec / spec_lock）', cmd: ['scripts/test-strategist.mjs'] },
 ]
 
 const results = []

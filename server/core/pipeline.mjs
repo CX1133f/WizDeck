@@ -14,6 +14,9 @@
 import { completeJson, DEFAULT_TIMEOUT_MS, resolveProvider } from './ai.mjs'
 import { sanitizeDeck, THEMES, systemPrompt, deckUserPrompt } from './build-deck.mjs'
 import { normalizeOutline, outlineSystemPrompt, outlineUserPrompt } from './summarize.mjs'
+import {
+  strategistSystemPrompt, strategistUserPrompt, planFromModel, strategistError,
+} from './strategist.mjs'
 
 /** 主题预设白名单：不认识的按「用编辑器默认主题」处理。 */
 export function normalizeTheme(theme) {
@@ -64,6 +67,58 @@ export function createPipeline(config = {}) {
   }
 
   /**
+   * 第 1 阶段（规划）：材料 → **ppt-master 的 Strategist 产物**。
+   *
+   * 产出三样：
+   *   · design_spec.md / spec_lock.md（上游语法，按上游 schema 校验）
+   *   · outline（宿主可编辑的大纲投影）
+   *   · plan（机器可读的计划，后面第 2 阶段要用来定原生对象的 key）
+   *
+   * 校验不过就把**具体原因**回喂给模型让它自己改（和省掉整轮重做同一个道理），
+   * 仍不过就报错 —— 不产出「看起来像但没过尺子」的稿子。
+   *
+   * @param {{material?: string, topic?: string, pages?: number, audience?: string,
+   *          tone?: string, language?: string, brief?: string,
+   *          anchors?: object, catalog?: object, size?: object, format?: string,
+   *          root?: string, styleBrief?: string}} input
+   */
+  async function strategist(input) {
+    const { provider: p } = provider()
+    const pages = Math.max(3, Math.min(30, Number(input.pages) || 9))
+    const ctx = {
+      anchors: input.anchors || {},
+      catalog: input.catalog || {},
+      pages,
+      size: input.size || { width: 1920, height: 1080 },
+      format: input.format || 'banner',
+      root: input.root || process.cwd(),
+      language: input.language || 'zh-Hans',
+      date: input.date || new Date().toISOString().slice(0, 10),
+    }
+    const messages = [
+      { role: 'system', content: strategistSystemPrompt({ style: input.styleBrief, anchors: input.anchors }) },
+      { role: 'user', content: strategistUserPrompt({ ...input, pages }) },
+    ]
+    let last = null
+    for (let attempt = 0; attempt <= 1; attempt++) {
+      if (attempt > 0 && last && last.errors.length) {
+        messages.push({ role: 'assistant', content: JSON.stringify(last.plan || {}) })
+        messages.push({
+          role: 'user',
+          content: `这份规划没有通过校验，请**只修这些问题**后重新输出完整的 JSON 计划（仍然只输出 JSON）：\n- ${last.errors.slice(0, 10).join('\n- ')}`,
+        })
+      }
+      const r = await completeJson(p, messages, { timeoutMs: timeouts.outline })
+      last = planFromModel(r.json, ctx)
+      last.model = r.model
+      last.host = r.host
+      last.usage = r.usage
+      if (last.ok) return last
+    }
+    throw strategistError(last ? last.errors : ['模型没有返回规划'])
+  }
+
+  /**
    * 第 2 阶段：大纲 → compact 课件。
    * @param {{outline: object[], topic?: string, title?: string, summary?: string,
    *          theme?: string, size?: {width:number,height:number}}} input
@@ -104,7 +159,7 @@ export function createPipeline(config = {}) {
     return resolved.info
   }
 
-  return { outline, deck, provider, info, timeouts }
+  return { outline, strategist, deck, provider, info, timeouts }
 }
 
 export { THEMES }

@@ -10,12 +10,15 @@
        create(fields)        → Deck
        update(id, patch)     → Deck | null
        remove(id)            → boolean
+       putNative(id, bytes)  → void      （可选）存生成时那份原生 .pptx
+       getNative(id)         → Buffer    （可选）取回它
 
    默认实现 FileDeckStore：一个课件一个 JSON 文件，原子写（临时文件 + rename），
    不需要数据库、不需要外部服务，clone 下来就能跑。并发上限就是单进程，
    对「一个人用、或一个学校部署」的场景足够，也不会在迁移时留下一堆没用的表。
 
    TeacherWiz 侧要换存储时，实现这五个方法即可 —— 其余代码一行都不用改。
+   （原生 .pptx 那两个方法是可选的：换存储时没实现，下载就退回按当前文档导出。）
    ========================================================================== */
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -68,11 +71,38 @@ export class FileDeckStore {
     return path.join(this.dir, `${id}.json`)
   }
 
+  /** 原生 .pptx 与 JSON 并排放：<id>.pptx。 */
+  nativePath(id) {
+    return path.join(this.dir, `${id}.pptx`)
+  }
+
   async get(id) {
     if (!DECK_ID_PATTERN.test(String(id || ''))) return null
     try {
       const raw = await fs.readFile(this.path(id), 'utf8')
       return JSON.parse(raw)
+    } catch (e) {
+      if (e && e.code === 'ENOENT') return null
+      throw e
+    }
+  }
+
+  /** 存生成时那份原生 .pptx（字节原样保存）。 */
+  async putNative(id, bytes) {
+    if (!DECK_ID_PATTERN.test(String(id || ''))) return false
+    const file = this.nativePath(id)
+    const tmp = `${file}.${crypto.randomBytes(4).toString('hex')}.tmp`
+    await fs.mkdir(this.dir, { recursive: true })
+    await fs.writeFile(tmp, Buffer.from(bytes))
+    await fs.rename(tmp, file)
+    return true
+  }
+
+  /** 取回它；没有就 null。 */
+  async getNative(id) {
+    if (!DECK_ID_PATTERN.test(String(id || ''))) return null
+    try {
+      return await fs.readFile(this.nativePath(id))
     } catch (e) {
       if (e && e.code === 'ENOENT') return null
       throw e
@@ -103,6 +133,9 @@ export class FileDeckStore {
       createdAt: now,
       updatedAt: now,
       version: 1,
+      /* 生成时那份原生 .pptx 对应的版本号。文档一改（version 变 2），
+         这个值就对不上了 —— 那时下载要按当前内容重新导出，不能再发旧文件。 */
+      nativeVersion: fields.native ? 1 : 0,
     }
     return this._write(deck)
   }
@@ -126,6 +159,8 @@ export class FileDeckStore {
     if (!DECK_ID_PATTERN.test(String(id || ''))) return false
     try {
       await fs.unlink(this.path(id))
+      /* 原生 .pptx 是附带的，删课件时一起清掉，不留孤儿。 */
+      await fs.unlink(this.nativePath(id)).catch(() => {})
       return true
     } catch (e) {
       if (e && e.code === 'ENOENT') return false
@@ -159,6 +194,7 @@ export class FileDeckStore {
 export class MemoryDeckStore {
   constructor() {
     this.map = new Map()
+    this.natives = new Map()
     this.kind = 'memory'
   }
 
@@ -168,6 +204,15 @@ export class MemoryDeckStore {
 
   async get(id) {
     return this.map.get(String(id)) || null
+  }
+
+  async putNative(id, bytes) {
+    this.natives.set(String(id), Buffer.from(bytes))
+    return true
+  }
+
+  async getNative(id) {
+    return this.natives.get(String(id)) || null
   }
 
   async create(fields) {
@@ -184,6 +229,7 @@ export class MemoryDeckStore {
       createdAt: now,
       updatedAt: now,
       version: 1,
+      nativeVersion: fields.native ? 1 : 0,
     }
     assertDeck(deck)
     this.map.set(deck.id, deck)
@@ -208,7 +254,9 @@ export class MemoryDeckStore {
   }
 
   async remove(id) {
-    return this.map.delete(String(id))
+    const gone = this.map.delete(String(id))
+    this.natives.delete(String(id))
+    return gone
   }
 
   async list({ limit = 50, offset = 0 } = {}) {

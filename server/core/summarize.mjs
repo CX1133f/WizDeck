@@ -34,13 +34,28 @@ export function outlineSystemPrompt() {
     '  "keyPoints": ["3-6 条最关键的结论，每条一句话"],',
     '  "outline": [',
     '    { "kind": "cover", "title": "封面标题", "points": [] },',
-    '    { "kind": "bullets", "title": "这一页的标题", "points": ["要点一", "要点二"], "note": "可选：这一页的讲稿" }',
+    '    { "kind": "bullets", "title": "这一页的标题", "points": ["要点一", "要点二"], "note": "可选：这一页的讲稿" },',
+    '    { "kind": "table", "title": "对照表标题", "points": [],',
+    '      "table": { "columns": ["列一","列二","列三"],',
+    '                 "rows": [["甲","乙","丙"],["丁","戊","己"],["庚","辛","壬"]] } },',
+    '    { "kind": "chart", "title": "图表标题", "points": [],',
+    '      "chart": { "type": "column", "categories": ["一季度","二季度","三季度"],',
+    '                 "series": [{ "name": "收入", "values": [120,148,173] }] } }',
     '  ]',
     '}',
     '',
     '## 页型（kind 只能取这十个）',
     'cover 封面 | section 章节过渡 | bullets 要点 | two-col 两栏对照 | cards 三张并列卡片',
     'stats 关键数字 | table 对比表格 | chart 数据图表 | quote 引用 | closing 结尾',
+    '',
+    '## 数据页要带数据',
+    'table 页与 chart 页的内容**不在 points 里，而在数据里** —— points 留空数组：',
+    '· table：columns 给 3-6 个表头，rows 给 3-7 行，每行与表头等长（字符串）。',
+    '· chart：categories 给 3-8 个分类，series 给 1-3 个 {name, values}，',
+    '  values 的长度必须与 categories 一样，值是数字。type 用 "column"（默认）、',
+    '  "line" 或 "pie"。',
+    '数据不够（列少于 3、行少于 3、分类少于 3）就别用这个页型，换成要点页 ——',
+    '引擎会把撑不起来的表格/图表降级成要点，绝不会让半张表出现在稿子里。',
     '',
     '## 规划规则',
     '1. **先总结，再分页**。summary 必须真的概括材料，不是复述标题；outline 的每一页',
@@ -98,6 +113,62 @@ function toPoints(v, max = 6, each = 160) {
     .slice(0, max)
 }
 
+/* ── 数据页的数据（table / chart） ────────────────────────────────────────────
+   为什么在大纲阶段就要数据：第 2 阶段（逐页写版面）只画**版面**，不写数据。
+   数据在这里给一次，引擎就能把它换成 PowerPoint 的真表格 / 真图表 ——
+   模型只负责决定「这块放哪、多大、周围配什么」，不负责手写 JSON 载荷。
+   门槛与 build-deck.mjs 同源（3 列 / 3 行 / 3 分类），撑不起来的数据页降级成
+   要点页，内容一行不丢。 */
+
+const DATA_MAX = { columns: 6, rows: 7, categories: 8, series: 3 }
+const DATA_MIN = { tableCols: 3, tableRows: 3, chartCats: 3 }
+
+/** 表格数据：表头与数据行。行必须与表头等长，否则整行丢弃。 */
+export function parseTableData(raw) {
+  const t = raw && typeof raw === 'object' ? raw : {}
+  const columns = (Array.isArray(t.columns) ? t.columns : [])
+    .map((c) => clip(c, 48)).filter(Boolean).slice(0, DATA_MAX.columns)
+  const rows = []
+  for (const r of (Array.isArray(t.rows) ? t.rows : [])) {
+    if (!Array.isArray(r)) continue
+    const cells = r.map((c) => clip(c, 48))
+    if (cells.length !== columns.length) continue
+    if (!cells.some(Boolean)) continue
+    rows.push(cells)
+  }
+  return { columns, rows: rows.slice(0, DATA_MAX.rows) }
+}
+
+/** 图表数据：分类与系列。values 的长度必须与分类一致。 */
+export function parseChartData(raw) {
+  const c = raw && typeof raw === 'object' ? raw : {}
+  const wanted = String(c.type || c.chartType || '').toLowerCase()
+  const type = ['column', 'bar', 'line', 'area', 'pie'].includes(wanted) ? wanted : 'column'
+  const categories = (Array.isArray(c.categories) ? c.categories : [])
+    .map((x) => clip(x, 40)).filter(Boolean).slice(0, DATA_MAX.categories)
+  const series = []
+  for (const s of (Array.isArray(c.series) ? c.series : []).slice(0, DATA_MAX.series)) {
+    if (!s || typeof s !== 'object') continue
+    const values = (Array.isArray(s.values) ? s.values : [])
+      .map((v) => Number(v)).filter((v) => Number.isFinite(v))
+      .slice(0, categories.length)
+    if (values.length < 2) continue
+    series.push({ name: clip(s.name, 40) || '系列', values })
+  }
+  return { type, categories, series }
+}
+
+/** 撑不起来的数据页 → 要点页：数据转成文字，内容不丢。 */
+function degradeDataPage(kind, title, data) {
+  const points = []
+  if (kind === 'table' && data) {
+    for (const row of data.rows) points.push(row.join(' · '))
+  } else if (kind === 'chart' && data) {
+    for (const s of data.series) points.push(`${s.name}：${s.values.join(' / ')}`)
+  }
+  return { kind: 'bullets', title, points: points.slice(0, 6) }
+}
+
 /**
  * 把模型给的大纲裁进词表。
  * 返回 { title, summary, keyPoints, outline, warnings }。
@@ -130,6 +201,31 @@ export function normalizeOutline(raw, { pages = 9 } = {}) {
     const points = toPoints(item.points || item.bullets || item.items || item.content, 6)
     if (!pageTitle) {
       warnings.push('大纲里有一页没有标题，该页已丢弃')
+      continue
+    }
+    /* 数据页：内容在数据里，points 本来就是空的 —— 不按「没要点」丢页。 */
+    if (kind === 'table' || kind === 'chart') {
+      const raw = item.table || item.chart || item.data || {}
+      const data = kind === 'table' ? parseTableData(raw) : parseChartData(raw)
+      const ok = kind === 'table'
+        ? (data.columns.length >= DATA_MIN.tableCols && data.rows.length >= DATA_MIN.tableRows)
+        : (data.categories.length >= DATA_MIN.chartCats && data.series.length >= 1)
+      if (!ok) {
+        const got = kind === 'table'
+          ? `${data.columns.length} 列 × ${data.rows.length} 行`
+          : `${data.categories.length} 个分类 / ${data.series.length} 个系列`
+        warnings.push(`「${pageTitle}」的数据撑不起一张${kind === 'table' ? '表' : '图'}（${got}），已按要点页处理`)
+        const degraded = degradeDataPage(kind, pageTitle, data)
+        if (!degraded.points.length) continue          /* 一点内容都没有 → 丢页 */
+        outline.push(degraded)
+        continue
+      }
+      const page = kind === 'table'
+        ? { kind, title: pageTitle, points: [], table: data }
+        : { kind, title: pageTitle, points: [], chart: data }
+      const note = clip(item.note || item.notes || item.speakerNotes, 600)
+      if (note) page.note = note
+      outline.push(page)
       continue
     }
     if (!points.length && !['cover', 'section', 'quote', 'closing'].includes(kind)) {

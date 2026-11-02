@@ -12,7 +12,8 @@
    ========================================================================== */
 import http from 'node:http'
 
-/** 一份「不太听话但能用」的大纲：含一个编造的页型、一个没标题的页。 */
+/** 一份「不太听话但能用」的大纲：含一个编造的页型、一个没标题的页。
+    数据页要带**数据**（table / chart），撑不起来的那个用来验降级。 */
 export const OUTLINE_REPLY = {
   title: '季度回顾',
   summary: '这份材料讲的是第三季度的三件事：交付、留存与成本。结论是把流程固化成模板，下季度不再靠加班。',
@@ -22,10 +23,123 @@ export const OUTLINE_REPLY = {
     { kind: 'bullets', title: '三件做完的事', points: ['交付周期缩短', '灰度覆盖 20%', '停掉旧链路'] },
     { kind: 'timeline', title: '编造的页型', points: ['这一页的 kind 不在词表里'] },
     { kind: 'cards', title: '三条主线', points: ['增长', '留存', '成本'] },
-    { kind: 'table', title: '横向对照', points: ['交付 6→4 周', '留存 55→61%', '成本 100→82'] },
-    { kind: 'chart', title: '留存变化', points: ['7 月 55%', '8 月 58%', '9 月 61%'] },
+    { kind: 'table', title: '横向对照', points: [], table: {
+      columns: ['指标', '上季度', '本季度'],
+      rows: [['交付周期', '6 周', '4 周'], ['次月留存', '55%', '61%'], ['单位成本', '100', '82']],
+    } },
+    { kind: 'chart', title: '留存变化', points: [], chart: {
+      type: 'column', categories: ['7 月', '8 月', '9 月'],
+      series: [{ name: '留存', values: [55, 58, 61] }],
+    } },
+    /* 数据撑不起来的表：必须降级成要点页，内容不丢。 */
+    { kind: 'table', title: '撑不起的表', points: [], table: { columns: ['甲', '乙'], rows: [['1', '2']] } },
     { points: ['这一页没有标题，必须被丢掉'] },
     { kind: 'closing', title: '谢谢', points: [] },
+  ],
+}
+
+/** 第 1 阶段（新的规划阶段）的输出：**ppt-master 的 Strategist 计划**。
+    这份 JSON 会被渲染成上游语法的 design_spec.md / spec_lock.md，再按上游 schema
+    校验 —— 所以它必须带齐沟通契约六问、每页的 Audience move / Relationships、
+    节奏标签，数据页还要带数据。 */
+export const PLAN_REPLY = {
+  project_name: '季度回顾',
+  communication: {
+    audience: '公司内部的业务与产品团队',
+    communication_intent: '让团队看清第三季度的三件事，并同意把流程固化成模板',
+    audience_outcome: '大家认可以模板化替代加班，下季度按模板排期',
+    core_message: '把流程固化下来，比再加一个人有用',
+    delivery_context: '季度复盘会，有主讲人，30 分钟',
+    artifact_afterlife: '会后作为下季度的排期依据',
+  },
+  reading_mode: 'balanced',
+  mode: 'pyramid',
+  content_strategy: '紧贴原文：按三件事的顺序讲，不重组结构',
+  design_style: '结论先行、克制、数据清楚',
+  theme_name: '季度复盘',
+  tone: '专业、克制',
+  layout: {
+    hierarchy_direction: '视觉重心在上，视线自上而下',
+    composition_tendency: '一个视觉重心 + 少量陪衬',
+    cross_page_continuity: '标题位置与强调色在全篇一致',
+    spacing_posture: '随页面节奏变化',
+    spacing_anchors: ['96px 页边距', '28px 块间距', '40px 分栏沟槽'],
+  },
+  pages: [
+    {
+      title: '季度回顾', kind: 'cover', rhythm: 'anchor',
+      audience_move: '从「等着听汇报」到「知道这一季度做成了什么」',
+      relationships: 'none', composition: '一句主视觉 + 副标题',
+      core_message: '第三季度：交付、留存、成本三件事同时变好',
+      content: ['2026 年第三季度业务回顾'],
+    },
+    {
+      title: '三件做完的事', kind: 'bullets', rhythm: 'dense',
+      audience_move: '从「听说有进展」到「知道进展到什么程度」',
+      relationships: '三件事并列，各自独立',
+      composition: '三条并列要点，一行一条',
+      core_message: '交付周期缩短一半，灰度覆盖两成，旧链路已停',
+      content: ['交付周期从 6 周压到 4 周', '灰度覆盖 20%', '停掉旧链路'],
+    },
+    {
+      title: '横向对照', kind: 'table', rhythm: 'dense',
+      audience_move: '从「记不住数字」到「看得清环比变化」',
+      relationships: '指标 ↔ 上季度 ↔ 本季度（逐行对照）',
+      composition: '表格占主区，右侧一句话注解',
+      core_message: '三项指标同时改善',
+      content: ['左边是指标，右边是环比'],
+      visualization: 'table/record_table',
+      table: {
+        columns: ['指标', '上季度', '本季度'],
+        rows: [['交付周期', '6 周', '4 周'], ['次月留存', '55%', '61%'], ['单位成本', '100', '82']],
+      },
+    },
+    {
+      title: '留存变化', kind: 'chart', rhythm: 'dense',
+      audience_move: '从「看单个数字」到「看出连续三个月的趋势」',
+      relationships: '月份 ↔ 留存率（时间顺序）',
+      composition: '图表占主区，结论句压在下方',
+      core_message: '次月留存连续三个月上升',
+      content: ['横轴是月份，纵轴是留存率'],
+      visualization: 'chart/column_chart',
+      chart: {
+        type: 'column', categories: ['7 月', '8 月', '9 月'],
+        series: [{ name: '留存', values: [55, 58, 61] }],
+      },
+    },
+    {
+      title: '撑不起的表', kind: 'table', rhythm: 'dense',
+      audience_move: '从「想看对照」到「接受只有一行也说明不了问题」',
+      relationships: '两列对照',
+      composition: '要点排版',
+      core_message: '这一段只有一行数据，说明不了问题',
+      content: ['一行数据撑不起一张表'],
+      table: { columns: ['甲', '乙'], rows: [['1', '2']] },
+    },
+    {
+      /* 编造的页型：不在词表里 → 必须被按要点页处理，并说明。 */
+      title: '编造的页型', kind: 'timeline', rhythm: 'dense',
+      audience_move: '从「看不懂这一页」到「看懂了」',
+      relationships: 'none', composition: '要点排版',
+      core_message: '这一页的 kind 不在词表里',
+      content: ['这一页的 kind 不在词表里'],
+    },
+    {
+      /* 没标题的页：必须被丢掉。 */
+      kind: 'bullets', rhythm: 'dense',
+      audience_move: '这一页会被丢掉',
+      relationships: 'none', composition: '',
+      core_message: '这一页没有标题',
+      content: ['这一页没有标题，必须被丢掉'],
+    },
+    {
+      title: '把流程固化下来', kind: 'closing', rhythm: 'anchor',
+      audience_move: '从「知道做得好」到「同意下季度换做法」',
+      relationships: '结论 ↔ 行动',
+      composition: '一句落点 + 一个行动建议',
+      core_message: '下季度用模板排期，不再靠加班',
+      content: ['知道规律，口诀就不用死背'],
+    },
   ],
 }
 
@@ -85,7 +199,8 @@ export function svgReply(system, user) {
   const vb = /viewBox="0 0 (\d+) (\d+)"/.exec(system || '')
   const W = vb ? Number(vb[1]) : 1280
   const H = vb ? Number(vb[2]) : 720
-  const tm = /页标题[:：]\s*(.+)/.exec(user || '')
+  /* 页标题有两种来源：旧的宿主写法「页标题：…」与上游 brief 里的「**Title**: …」。 */
+  const tm = /页标题[:：]\s*(.+)/.exec(user || '') || /\*\*Title\*\*[:：]\s*(.+)/.exec(user || '')
   const title = (tm ? tm[1] : '假模型写的一页').trim().slice(0, 20)
   /* ★ 照契约来：色板与字号阶梯都从系统提示词里读出来。
      提示词里写的是「本次课件的色板：…」与「字号阶梯：… px」，
@@ -101,10 +216,24 @@ export function svgReply(system, user) {
   const big = sizes.length >= 4 ? sizes[3] : Math.round(H * 0.096)
   const small = sizes.length ? sizes[0] : Math.round(H * 0.024)
   const x = Math.round(W * 0.05)
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">
+  /* 数据页要留出约定 id 的数据区（引擎会把它换成原生表格 / 原生图表）。
+     判据是用户提示词里的页型行 —— 真实模型收到的是同一句话。 */
+  const kind = (/页型[：:]\*\*([a-z-]+)\*\*/.exec(user || '') || [])[1] || ''
+  const isData = kind === 'table' || kind === 'chart'
+  /* 上游 semantic-svg.md：flat 版式必须在根 <svg> 上声明页面角色。
+     缺了它，上游检查器（项目模式）会判「missing root data-pptx-page-role」。 */
+  const role = (/data-pptx-page-role="([a-z]+)"/.exec(user || '') || [])[1] || 'content'
+  const slotY = Math.round(H * 0.46)
+  const slotH = Math.round(H * 0.44)
+  const slot = isData
+    ? `<g id="wizdeck-native-slot" data-pptx-bounds="${x} ${slotY} ${Math.round(W * 0.7)} ${slotH}">` +
+      `<rect x="${x}" y="${slotY}" width="${Math.round(W * 0.7)}" height="${slotH}" fill="#F4F7FB" stroke="#9AA3AD" stroke-width="1" stroke-dasharray="10 8"/>` +
+      `</g>`
+    : `<g id="body" data-pptx-bounds="${x} ${Math.round(H * 0.28)} ${Math.round(W * 0.7)} ${Math.round(H * 0.14)}"><text x="${x}" y="${Math.round(H * 0.34)}" font-size="${small}" fill="${accent}">正文</text></g>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" data-pptx-page-role="${role}">
 <rect id="bg" data-pptx-role="background" x="0" y="0" width="${W}" height="${H}" fill="${bg}"/>
 <g id="title" data-pptx-bounds="${x} ${Math.round(H * 0.06)} ${Math.round(W * 0.7)} ${Math.round(H * 0.16)}"><text x="${x}" y="${Math.round(H * 0.16)}" font-size="${big}" fill="${ink}">${title}</text></g>
-<g id="body" data-pptx-bounds="${x} ${Math.round(H * 0.28)} ${Math.round(W * 0.7)} ${Math.round(H * 0.14)}"><text x="${x}" y="${Math.round(H * 0.34)}" font-size="${small}" fill="${accent}">正文</text></g>
+${slot}
 </svg>`
 }
 
@@ -147,13 +276,16 @@ export async function startFakeAi(opts = {}) {
         return send(429, null, JSON.stringify({ error: { message: 'Rate limit reached', type: 'rate_limit' } }))
       }
 
-      /* 三个阶段：① 大纲 ② 写页面内容（JSON） ③ 设计路线（模型逐页写合同 SVG）。
+      /* 四个阶段：① 规划（ppt-master 的 Strategist 计划 JSON）② 旧的大纲 JSON
+         ③ 写页面内容（JSON） ④ 设计路线（模型逐页写合同 SVG）。
          ③ 的判据是系统提示词里的「只输出 SVG」——生成链上接了 vendor 的
          svg_quality_checker.py，假回复也必须真的合规，否则测试会假失败。 */
-      const stage = /内容编辑|大纲/.test(system) ? 'outline'
+      const stage = /规划者|Strategist/.test(system) ? 'plan'
+        : /内容编辑|大纲/.test(system) ? 'outline'
         : /只输出 SVG|演示版面设计师/.test(system) ? 'svg'
         : 'deck'
-      const reply = stage === 'outline' ? (opts.outline ?? OUTLINE_REPLY)
+      const reply = stage === 'plan' ? (opts.plan ?? PLAN_REPLY)
+        : stage === 'outline' ? (opts.outline ?? OUTLINE_REPLY)
         : stage === 'svg' ? (opts.svg ?? svgReply(system, user))
         : (opts.deck ?? DECK_REPLY)
 

@@ -95,9 +95,12 @@ export function colorDistance(a, b) {
 /**
  * 字号阶梯。正文不小于画布高的 2.4%（实测 22px 正文在 1920 宽的画布上只有
  * 13pt，是「廉价感」的直接来源），往上按 ~1.55 倍递进到展示级。
+ *
+ * 另有**下限 20px**：画布 1280×720 时 2.4% 只有 17px，低于 ppt-master 对
+ * 16:9 画布给出的正文区间（18~24）。宁可字号大一点也不让正文小到读不清。
  */
 export function typeScale(height, opts = {}) {
-  const body = Math.round(height * (opts.bodyRatio || 0.024))
+  const body = Math.max(20, Math.round(height * (opts.bodyRatio || 0.024)))
   /* 阶梯要能容下展示级数字：实测模型会画 260px 的大号分数（第一个版本没有这一档，
      于是它被回喂了两次仍然超标）。末档 ~11 倍正文 ≈ 286px，与 ppt-master 样板的
      22/32/52/104/300 基本同构。 */
@@ -107,7 +110,14 @@ export function typeScale(height, opts = {}) {
 
 /**
  * 由主题预设 + 大纲生成一份设计契约。
- * @param {{theme: object, outline: Array, height: number, kinds?: string[]}} input
+ *
+ * 颜色有两个来源，优先级与 ppt-master 自己的规矩一致（styles/README.md）：
+ *   1. 风格自带色板（ppt-master style 的 Fallback Color Scheme）—— 那是该风格的
+ *      视觉身份，用它；
+ *   2. 风格没有自带色板 → 用主题预设（品牌色）—— 品牌身份覆盖 style 的 fallback。
+ *
+ * @param {{theme: object, outline: Array, height: number, kinds?: string[],
+ *          palette?: string[], style?: string}} input
  */
 export function buildContract(input) {
   const theme = input.theme || {}
@@ -121,17 +131,48 @@ export function buildContract(input) {
     const h = /^#[0-9a-fA-F]{6}$/.test(raw) ? raw : toHex(c)
     if (!colors.includes(h)) colors.push(h)
   }
-  push(theme.background)
-  push(theme.color)
-  push(theme.accent)
-  push(theme.muted)
-  push(theme.surface)
-  push('#F2994A')                      /* 品牌暖橙：与主蓝配对的强调色 */
+  const stylePalette = Array.isArray(input.palette) ? input.palette.filter(Boolean) : []
+  const styleRoles = input.paletteRoles && typeof input.paletteRoles === 'object' ? input.paletteRoles : null
+  let roles
+  if (stylePalette.length) {
+    for (const hex of stylePalette) push(hex)
+    const r = styleRoles || {}
+    roles = {
+      field: r.Field || r['Page field'] || stylePalette[0],
+      ink: r.Body || r.Text || stylePalette[Math.min(4, stylePalette.length - 1)],
+      dominant: r.Dominant || r.Body || stylePalette[1] || stylePalette[0],
+      accent: r.Accent || stylePalette[2] || stylePalette[0],
+      accent2: r['Accent tint'] || r.Accent || stylePalette[3] || stylePalette[0],
+      muted: r.Muted || r.Hairline || stylePalette[Math.min(5, stylePalette.length - 1)],
+      surface: r.Surface || r.Grid || stylePalette[Math.min(4, stylePalette.length - 1)],
+      border: r.Hairline || r.Grid || r.Muted || stylePalette[Math.min(5, stylePalette.length - 1)],
+    }
+  } else {
+    push(theme.background)
+    push(theme.color)
+    push(theme.accent)
+    push(theme.muted)
+    push(theme.surface)
+    push('#F2994A')                      /* 品牌暖橙：与主蓝配对的强调色 */
+    roles = {
+      field: theme.background || '#FFFFFF',
+      ink: theme.color || '#1E293B',
+      dominant: theme.color || '#1E293B',
+      accent: theme.accent || '#2F80ED',
+      accent2: '#F2994A',
+      muted: theme.muted || '#5A6B82',
+      surface: theme.surface || '#EEF2F7',
+      border: theme.muted || '#5A6B82',
+    }
+  }
   return {
     colors: colors.slice(0, PALETTE_SIZE),
     sizes: typeScale(input.height || 1080),
     kinds: (input.outline || []).map((p, i) => (p && p.kind) || (i === 0 ? 'cover' : 'bullets')),
     theme: theme.name || '',
+    style: input.style || '',
+    paletteSource: stylePalette.length ? 'style' : 'theme',
+    roles,
   }
 }
 
@@ -216,6 +257,9 @@ export function auditSvg(svg, contract, opts = {}) {
 /** 把契约写成给模型看的几行字。 */
 export function contractLines(contract) {
   const lines = []
+  if (contract.style) {
+    lines.push(`本次风格：${contract.style}${contract.paletteSource === 'style' ? '（色板取自该风格自带定义）' : '（该风格不带色板，沿用品牌配色）'}`)
+  }
   if (contract.colors && contract.colors.length) {
     lines.push(`本次课件的色板（只用这些，不要引入别的颜色）：${contract.colors.join(' ')}`)
   }

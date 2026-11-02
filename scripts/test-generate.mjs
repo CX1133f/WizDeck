@@ -99,13 +99,13 @@ try {
 
   /* 提示词：材料与表单四项真的进了上游请求 */
   const outlineCall = ai.calls[ai.calls.length - 1]
-  check('上游收到的是第 1 阶段提示词', /内容编辑/.test(outlineCall.system), outlineCall.system.slice(0, 40))
+  check('上游收到的是第 1 阶段（规划）提示词', /规划者|Strategist/.test(outlineCall.system), outlineCall.system.slice(0, 40))
   check('材料进了用户提示词', outlineCall.user.includes(MATERIAL.slice(0, 40)))
   check('目标听众进了提示词', /管理层/.test(outlineCall.user))
   check('语气进了提示词', /formal/.test(outlineCall.user))
   check('语言进了提示词', /zh-Hans/.test(outlineCall.user))
   check('提示词里没有密钥', !outlineCall.system.includes(SECRET) && !outlineCall.user.includes(SECRET))
-  check('第 1 阶段提示词要求「材料里没有的数据不要编」', /不要编|不要造/.test(outlineCall.system))
+  check('第 1 阶段提示词要求「材料里没有的数据不要编」', /不许引入材料里没有|不要编|不要造/.test(outlineCall.system))
 
   const oTopic = await api(intel.url, '/outlines', { method: 'POST', body: { topic: '2026 技术趋势', pages: 6 } })
   check('只有主题也能出大纲', oTopic.status === 200 && oTopic.json.outline.length >= 3)

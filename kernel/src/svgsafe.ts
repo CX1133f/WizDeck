@@ -45,9 +45,10 @@
  * list, so not one of them had to be named, and neither does whatever the next
  * browser ships.
  *
- * Sized against the content that exists: every svg asset in `starterdeck.ts`
- * (userSpaceOnUse patterns, feTurbulence + feColorMatrix grain, feGaussianBlur
- * bokeh, radialGradient auroras) draws unchanged through it. NO html tag is on
+ * Sized against the content that exists: every svg asset in the showcase deck
+ * (`scripts/fixtures/showcase-deck.ts` — userSpaceOnUse patterns, feTurbulence
+ * + feColorMatrix grain, feGaussianBlur bokeh, radialGradient auroras) draws
+ * unchanged through it. NO html tag is on
  * the list — an svg element's markup is svg, and the html tags that reach it
  * are exactly the carriers: `foreignObject` children, and the foreign-content
  * breakout list, which is where `meta` came from. A diagram that wants a name
