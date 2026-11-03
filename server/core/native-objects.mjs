@@ -139,22 +139,83 @@ export function boundsOf(fragment) {
 
 /* ── 载荷构造 ────────────────────────────────────────────────────────────── */
 
+/**
+ * 把引擎自己算出来的字号落到锁的阶梯上。
+ *
+ * 为什么必须：上游终检按「**未声明的重复字号**」判违规（同一字号第 3 次出现即拒），
+ * 而原生对象的兜底文字 / 轴标签是按框高算的 —— 实测算出 84px，七页就是 7 次，
+ * 整份稿子的导出闸门被这一条关死。取「不超过算出值的最大那一档」，宁小不溢。
+ */
+export function snapToScale(px, sizes) {
+  const n = Math.round(Number(px) || 0)
+  const list = (sizes || []).map((s) => Math.round(Number(s) || 0)).filter((s) => s > 0)
+  if (!list.length) return n
+  const under = list.filter((s) => s <= n)
+  return under.length ? Math.max(...under) : Math.min(...list)
+}
+
+/**
+ * 列宽分配：按每列最长内容给权重，再把框宽**精确摊满**。
+ *
+ * 两处坑都是真实一稿的渲染图上看到的：
+ *   · 旧写法把余数全补给最后一列 → 最后一列被挤成 24px，整列内容溢出裁切；
+ *   · 各列分别向上取整 → 总宽超过框宽，PowerPoint 直接切掉右边那一截。
+ * 这里用最大余数法：总宽恒等于框宽；最小列宽只在放得下时才保证。
+ */
+export function tableColumnWidths({ columns, rows, boxW, min = 24 }) {
+  const cols = (columns || []).map((c) => String(c ?? '').trim()).filter(Boolean)
+  const n = cols.length
+  if (!n) return []
+  const cellText = (v) => (v && typeof v === 'object' ? String(v.text ?? '') : String(v ?? ''))
+  const body = (rows || []).map((r) => (Array.isArray(r) ? r : []))
+  const weights = cols.map((c, i) => {
+    const inBody = body.reduce((m, r) => Math.max(m, cellText(r[i]).trim().length), 0)
+    return Math.max(1, Math.min(28, Math.max(c.length, inBody)))
+  })
+  const total = weights.reduce((a, b) => a + b, 0)
+  const width = Math.max(n, Math.round(Number(boxW) || 0))
+  const floorW = Math.min(min, Math.floor(width / n))
+  const exact = weights.map((w) => (w / total) * width)
+  const widths = exact.map((x) => Math.max(floorW, Math.floor(x)))
+  let left = width - widths.reduce((a, b) => a + b, 0)
+  const order = exact.map((x, i) => ({ i, frac: x - Math.floor(x) })).sort((a, b) => b.frac - a.frac)
+  for (let k = 0; left > 0; k = (k + 1) % n, left--) widths[order[k].i] += 1
+  while (left < 0) {
+    const j = widths.indexOf(Math.max(...widths))
+    if (j < 0 || widths[j] <= floorW) break
+    widths[j] -= 1
+    left += 1
+  }
+  return widths
+}
+
+/** #RRGGBB 的相对亮度（redmean 太贵，这里只要一个能分深浅的数）。 */
+function luminance(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim())
+  if (!m) return 1
+  const n = parseInt(m[1], 16)
+  const r = (n >> 16) & 255; const g = (n >> 8) & 255; const b = n & 255
+  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
+}
+
+/**
+ * 表头字色跟着表头底色走。
+ * 实测一稿：底色 #16273E（深藏青）配字色 #1E293B（深墨）—— 表头整行看不见。
+ * 契约给的 preferred 只在对比度够的时候采纳，否则翻成浅字。
+ */
+export function headerTextColor(fill, preferred, light = '#FFFFFF') {
+  const dark = luminance(fill) < 0.45
+  if (!dark) return preferred || '#1E293B'
+  return luminance(preferred) < 0.6 ? light : preferred
+}
+
 /** 表格：ppt-master 的 semantic-table.v2。 */
-export function tablePayload({ columns, rows, box, palette, fontFamily, name }) {
+export function tablePayload({ columns, rows, box, palette, fontFamily, name, sizes }) {
   const cols = (columns || []).map((c) => String(c ?? '').trim()).filter(Boolean)
   const body = (rows || [])
     .map((r) => (Array.isArray(r) ? r : []).map((c) => String(c ?? '').trim()))
     .filter((r) => r.length === cols.length && r.some(Boolean))
-  /* 列宽按每列最长内容分配（相对权重，再折算成绝对宽度）。 */
-  const weights = cols.map((c, i) => {
-    const own = String(c).length
-    const inBody = body.reduce((m, r) => Math.max(m, String(r[i] ?? '').length), 0)
-    return Math.max(1, Math.min(28, Math.max(own, inBody)))
-  })
-  const total = weights.reduce((a, b) => a + b, 0) || 1
-  const widths = weights.map((w) => Math.max(24, Math.round((w / total) * (box.w || 600))))
-  const sum = widths.reduce((a, b) => a + b, 0)
-  if (sum > 0) widths[widths.length - 1] += Math.round((box.w || 0)) - sum
+  const widths = tableColumnWidths({ columns: cols, rows: body, boxW: box.w })
   const p = palette || {}
   /* 数值列右对齐（上游 native-data.md 的建议：数字列用 cell 对象 + align:"r"，
      `text-anchor="end"` 带不过去）。这里按「这一列的正文看起来全是数字」判定。 */
@@ -170,21 +231,21 @@ export function tablePayload({ columns, rows, box, palette, fontFamily, name }) 
     rows: body.map((r) => r.map((c, i) => cellOf(c, i))),
     style: {
       font_family: fontFamily || 'Microsoft YaHei',
-      font_size: Math.max(12, Math.round((box.h || 300) / Math.max(4, body.length + 1) * 0.62)),
+      font_size: snapToScale(Math.max(12, Math.round((box.h || 300) / Math.max(4, body.length + 1) * 0.62)), sizes),
       band_row: true,
       border_color: p.border || '#D7DEE8',
       border_width: 1,
       /* 表头底色 / 表头字色 / 正文字色：上游的表格样式白名单里有这三个字段，
          不给的话表头会跟正文一样白。 */
       header_fill: p.headerBg || '#EEF2F7',
-      header_text: p.headerText || p.text || '#1E293B',
+      header_text: headerTextColor(p.headerBg || '#EEF2F7', p.headerText || p.text || '#1E293B'),
       body_text: p.text || '#1E293B',
     },
   }
 }
 
 /** 图表：ppt-master 的 chart 载荷。 */
-export function chartPayload({ type, categories, series, box, palette, title, fontFamily, name }) {
+export function chartPayload({ type, categories, series, box, palette, title, fontFamily, name, sizes }) {
   const cats = (categories || []).map((c) => String(c ?? '').trim()).filter(Boolean)
   const s = (series || [])
     .map((x) => ({
@@ -204,7 +265,7 @@ export function chartPayload({ type, categories, series, box, palette, title, fo
     style: {
       colors: colors.slice(0, Math.max(1, s.length)),
       font_family: fontFamily || 'Microsoft YaHei',
-      axis_font_size: Math.max(11, Math.round((box.h || 300) * 0.045)),
+      axis_font_size: snapToScale(Math.max(11, Math.round((box.h || 300) * 0.045)), sizes),
       chart_area_fill: 'none',
       plot_area_fill: 'none',
       text_color: p.text || '#1E293B',
@@ -236,7 +297,7 @@ function tableFallback(meta, palette) {
       if (text) {
         out.push(`<text${attrs({
           x: r2(meta.x + c * cw + 10), y: r2(meta.y + r * rh + rh / 2 + meta.style.font_size * 0.35),
-          'font-size': meta.style.font_size, fill: r === 0 ? (p.headerText || '#1E293B') : (p.text || '#1E293B'),
+          'font-size': meta.style.font_size, fill: r === 0 ? (meta.style.header_text || '#1E293B') : (meta.style.body_text || '#1E293B'),
           'font-weight': r === 0 ? 700 : 400,
         })}>${esc(text)}</text>`)
       }
@@ -330,7 +391,7 @@ export function injectNativeObjects(svg, opts) {
       warnings.push('这一页的表格数据不够，保留画出来的表格（没有换成原生表格）')
       return { svg: String(svg || ''), injected, warnings }
     }
-    meta = tablePayload({ columns, rows, box: { x: 0, y: 0, w: 100, h: 100 }, palette, fontFamily: opts.fontFamily })
+    meta = tablePayload({ columns, rows, box: { x: 0, y: 0, w: 100, h: 100 }, palette, fontFamily: opts.fontFamily, sizes: opts.sizes })
   } else {
     const d = opts.data || {}
     const categories = d.categories || []
@@ -341,7 +402,7 @@ export function injectNativeObjects(svg, opts) {
     }
     meta = chartPayload({
       type: d.type || 'column', categories, series,
-      box: { x: 0, y: 0, w: 100, h: 100 }, palette, title: d.title || '', fontFamily: opts.fontFamily,
+      box: { x: 0, y: 0, w: 100, h: 100 }, palette, title: d.title || '', fontFamily: opts.fontFamily, sizes: opts.sizes,
     })
   }
 
@@ -355,11 +416,11 @@ export function injectNativeObjects(svg, opts) {
   meta.width = r2(box.w); meta.height = r2(box.h)
   meta.name = id
   if (kind === 'table') {
-    /* 列宽按真实框重算 */
-    const total = (meta.column_widths || []).reduce((a, b) => a + b, 0) || 1
-    meta.column_widths = (meta.column_widths || []).map((w) => Math.max(24, Math.round((w / total) * box.w)))
+    /* 列宽按**真实框宽 + 真实内容**重算：载荷是在占位框（100×100）上造的，
+       拿占位宽度等比缩放会把最窄那一列挤成下限，右边整列被裁（实测踩过）。 */
+    meta.column_widths = tableColumnWidths({ columns: meta.columns, rows: meta.rows, boxW: box.w })
   } else {
-    meta.style.axis_font_size = Math.max(11, Math.round(box.h * 0.045))
+    meta.style.axis_font_size = snapToScale(Math.max(11, Math.round(box.h * 0.045)), opts.sizes)
   }
 
   const fallback = kind === 'table' ? tableFallback(meta, palette) : chartFallback(meta, palette)

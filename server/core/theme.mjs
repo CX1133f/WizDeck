@@ -14,6 +14,53 @@
    所以：契约锁住「用什么值」，页型与分组锁住「怎么摆」，两者都进提示词。
    ========================================================================== */
 
+/**
+ * 字体栈的 PPT 安全性。
+ *
+ * 为什么必须在规划期就管：上游检查器把「导出到 PPTX 后不安全的字面」判成**硬错**
+ * （实测真实跑：`Font stack exports non-PPT-safe typeface(s) to PPTX (latin=Inter)`
+ * —— 一整页 320 秒的生成因此重做，第二轮还是带着同一句错）。安全的名单是上游
+ * `svg_to_pptx/drawingml/utils.py` 的 `PPT_SAFE_FONTS`，这里镜像其中常用的一部分：
+ * 认不出的字面**换成 Arial**（宁可不个性，也不要让每一页都撞墙）。
+ */
+export const PPT_SAFE_FACES = new Set([
+  'microsoft yahei', 'simhei', 'simsun', 'kaiti', 'fangsong', 'dengxian',
+  'microsoft jhenghei', 'microsoft jhenghei ui', 'pmingliu', 'mingliu', 'heiti sc',
+  'songti sc', 'stsong', 'pingfang sc', 'pingfang tc', 'pingfang hk', 'heiti tc',
+  'songti tc', 'kaiti tc', 'yu gothic', 'yu gothic ui', 'yu mincho', 'meiryo',
+  'meiryo ui', 'ms gothic', 'ms mincho', 'malgun gothic', 'gulim', 'dotum', 'batang',
+  'nirmala ui', 'mangal', 'leelawadee ui', 'arial', 'arial black', 'calibri',
+  'segoe ui', 'verdana', 'helvetica', 'helvetica neue', 'tahoma', 'trebuchet ms',
+  'times new roman', 'times', 'georgia', 'cambria', 'palatino', 'garamond',
+  'book antiqua', 'consolas', 'courier new', 'menlo', 'monaco', 'impact',
+])
+const GENERIC_KEYWORDS = new Set(['sans-serif', 'serif', 'monospace', 'cursive', 'fantasy', 'system-ui'])
+export const FONT_FALLBACK_FACE = 'Arial'
+
+/** 引号里的字面名 → 规范小写。 */
+const faceName = (raw) => String(raw || '').trim().replace(/^["']|["']$/g, '').toLowerCase()
+
+/**
+ * @param {string} stack CSS 风格的字体栈
+ * @returns {{stack: string, replaced: string[]}} 换掉了哪些不安全字面
+ */
+export function safeFontStack(stack) {
+  const replaced = []
+  const parts = String(stack || '').split(',').map((s) => s.trim()).filter(Boolean)
+  const out = []
+  for (const part of parts) {
+    const name = faceName(part)
+    if (GENERIC_KEYWORDS.has(name) || PPT_SAFE_FACES.has(name)) {
+      out.push(part)
+      continue
+    }
+    replaced.push(name)
+    if (!out.some((x) => faceName(x) === FONT_FALLBACK_FACE)) out.push(`"${FONT_FALLBACK_FACE}"`)
+  }
+  if (!out.length) out.push(`"${FONT_FALLBACK_FACE}"`, 'sans-serif')
+  return { stack: out.join(', '), replaced }
+}
+
 /** 契约里允许几种颜色（背景 / 文字 / 主色 / 次要色 / 深面 / 暖橙强调）。 */
 export const PALETTE_SIZE = 6
 /** 契约里允许几档字号。 */
@@ -99,6 +146,41 @@ export function colorDistance(a, b) {
  * 另有**下限 20px**：画布 1280×720 时 2.4% 只有 17px，低于 ppt-master 对
  * 16:9 画布给出的正文区间（18~24）。宁可字号大一点也不让正文小到读不清。
  */
+/* 阶梯每一档的**语义角色名**。上游检查器按「字号必须落在某个声明过的角色锚点
+   ±2px 内，否则第 3 次出现即判违规」执行（实测报错：undeclared font-size 28
+   (5 occurrences) exceeds the sparse-display limit of 2），所以锁里必须把阶梯
+   的**每一档都声明成角色**，只声明 body/title 四档会把展示级数字打回去。 */
+export const SCALE_ROLES = ['body', 'subtitle', 'title', 'heading', 'display']
+
+/**
+ * 每一档的**用途**（中文）。
+ *
+ * 为什么把用途写进提示词：模型被要求「自己按倍数推字号」时，推出来的值往往
+ * **不在阶梯里** —— 正文 20px 的 1.8~2.6 倍是 36~52px，而阶梯是 20/30/46/80/220，
+ * 一个都对不上。模型照着「倍数」这条规则做，就等于保证每一页都被打回重做一次
+ * （实测一次真实调用 ≈300 秒）。把「哪一档干什么」直接告诉它，它照抄即可。
+ */
+export const SCALE_ROLE_LABELS = {
+  body: '正文',
+  subtitle: '小标题、次级说明',
+  title: '页面标题',
+  heading: '大标题、分区标题',
+  display: '展示级数字（退到背景层）',
+}
+
+/** 阶梯 → 每一档的「档位 / 角色 / 用途」。 */
+export function scaleRolePairs(sizes) {
+  return (sizes || []).map((px, i) => {
+    const role = SCALE_ROLES[i] || `step${i + 1}`
+    return { px, role, label: SCALE_ROLE_LABELS[role] || role }
+  })
+}
+
+/** 阶梯 → 「档位 = 用途」的一行字（提示词里直接用这一行）。 */
+export function scaleRoleText(sizes) {
+  return scaleRolePairs(sizes).map((p) => `${p.px}px=${p.label}`).join(' / ')
+}
+
 export function typeScale(height, opts = {}) {
   const body = Math.max(20, Math.round(height * (opts.bodyRatio || 0.024)))
   /* 阶梯要能容下展示级数字：实测模型会画 260px 的大号分数（第一个版本没有这一档，
@@ -106,6 +188,13 @@ export function typeScale(height, opts = {}) {
      22/32/52/104/300 基本同构。 */
   const steps = [1, 1.5, 2.3, 4, 11]
   return steps.map((k) => Math.round(body * k))
+}
+
+/** 阶梯 → 角色锚点表（`{body: 26, subtitle: 39, …}`）。 */
+export function scaleRoles(sizes) {
+  const out = {}
+  ;(sizes || []).forEach((px, i) => { out[SCALE_ROLES[i] || `step${i + 1}`] = px })
+  return out
 }
 
 /**
@@ -165,13 +254,32 @@ export function buildContract(input) {
       border: theme.muted || '#5A6B82',
     }
   }
+  /* 品牌身份覆盖 style 的 fallback（上游 templates/styles/README.md 的优先级：
+     「Exact identity values | Brand, then Deck; both override overlapping Style
+     fallbacks」）。品牌色板在 styles.mjs 的 style 色板**之上**。 */
+  const brand = input.brand && typeof input.brand === 'object' ? input.brand : null
+  if (brand) {
+    for (const hex of (brand.hexes || [])) push(hex)
+    const br = brand.roles || {}
+    const take = (key, fallback) => (br[key] && /^#[0-9A-Fa-f]{6}$/.test(br[key]) ? br[key] : fallback)
+    roles = {
+      field: take('field', roles.field),
+      ink: take('ink', roles.ink),
+      dominant: take('dominant', roles.dominant),
+      accent: take('accent', roles.accent),
+      accent2: take('accent2', roles.accent2),
+      muted: take('muted', roles.muted),
+      surface: take('surface', roles.surface),
+      border: take('border', roles.border),
+    }
+  }
   return {
     colors: colors.slice(0, PALETTE_SIZE),
     sizes: typeScale(input.height || 1080),
     kinds: (input.outline || []).map((p, i) => (p && p.kind) || (i === 0 ? 'cover' : 'bullets')),
     theme: theme.name || '',
     style: input.style || '',
-    paletteSource: stylePalette.length ? 'style' : 'theme',
+    paletteSource: brand ? 'brand' : (stylePalette.length ? 'style' : 'theme'),
     roles,
   }
 }
@@ -264,7 +372,9 @@ export function contractLines(contract) {
     lines.push(`本次课件的色板（只用这些，不要引入别的颜色）：${contract.colors.join(' ')}`)
   }
   if (contract.sizes && contract.sizes.length) {
-    lines.push(`字号阶梯（只用这几档，正文取第二档）：${contract.sizes.join(' / ')} px`)
+    /* 「正文取第二档」原来写错了（正文是第一档），而且只给数字不给用途 ——
+       模型就自己去推倍数，推出来的值不在阶梯里。用途直接写出来。 */
+    lines.push(`字号阶梯（只能用这几档，用途已定好，不要自己算倍数）：${scaleRoleText(contract.sizes)}`)
   }
   if (contract.kinds && contract.kinds.length) {
     lines.push(`每页的页型（决定这一页怎么排）：${contract.kinds.map((k, i) => `${i + 1}.${k}`).join('  ')}`)

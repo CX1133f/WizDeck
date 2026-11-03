@@ -632,6 +632,8 @@ export const es: Catalog = {
   "Opens the PowerPoint importer on WizDeck in a new tab — it turns a .pptx into a WizDeck deck. Needs an internet connection.": "Abre el importador de PowerPoint de WizDeck en una pestaña nueva: convierte un .pptx en una presentación de WizDeck. Necesita conexión a internet.",
   "Export for PowerPoint…": "Exportar para PowerPoint…",
   "Opens the converter on WizDeck in a new tab — drop this deck’s saved file there to get a .pptx. The deck is not uploaded. Needs an internet connection.": "Abre el conversor de WizDeck en una pestaña nueva: suelta allí el archivo guardado de esta presentación para obtener un .pptx. La presentación no se sube. Necesita conexión a internet.",
+  "Export high-fidelity PowerPoint…": "Exportar PowerPoint de alta fidelidad…",
+  "Writes a .pptx through ppt-master — native equations, editable tables and charts. Needs Python with python-pptx on the server.": "Escribe un .pptx con ppt-master: ecuaciones nativas, tablas y gráficos editables. Necesita Python con python-pptx en el servidor.",
   "Reset access? Every copy you’ve sent stops syncing; only copies saved after this can join.": "¿Restablecer el acceso? Todas las copias enviadas dejarán de sincronizarse; solo podrán unirse las guardadas después.",
   "Reset access…": "Restablecer acceso…",
   "Save a copy…": "Guardar una copia…",

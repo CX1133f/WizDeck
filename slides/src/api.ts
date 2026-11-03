@@ -48,7 +48,11 @@ export class ApiError extends Error {
 /** Long waits are normal: a model writing a whole deck, or ppt-master compiling. */
 const TIMEOUT = {
   status: 8_000,
-  outline: 240_000,
+  /* 大纲（规划）这一步要出一整份计划，推理模型还得先「想」一会儿 —— 服务端给
+     它 10 分钟（config.ai.outlineTimeoutMs）。**前端要比服务端多等一会儿**：
+     这样超时是服务端先说出来的（它会讲清是模型慢还是网络断），而不是浏览器
+     先掐掉、用户只看到一句「没有在预期时间内返回」。 */
+  outline: 660_000,
   deck: 330_000,
   /** 生成 + 写 PPTX + 回读；比只生成 compact 多两步转换 */
   nativeDeck: 420_000,
@@ -83,6 +87,72 @@ async function request(
   return res
 }
 
+/**
+ * 404 的下一步提示。
+ *
+ * 这套服务是**跟着前端一起长**的：前端的调用路径与服务端的路由表是一对一的。
+ * 所以前端调了一个服务端还没有的地址，几乎总是同一个原因 —— **服务还开着旧
+ * 版本**（新加的路由要重启进程才生效）。
+ *
+ * 所以 404 不该只甩一个状态码给用户：光说「没有这个接口」，用户既不知道该改
+ * 前端路径、该重启服务，还是该查反向代理。这句话要直接说清下一步。
+ */
+function notFoundHint(fullPath: string): string {
+  return `服务端没有「${fullPath}」这条接口（404）——多半是服务还开着旧版本。`
+    + '重启一下服务（npm run dev:server 会自动重载）再试；若是部署环境，再确认反向代理转发了这条路径'
+}
+
+/**
+ * 流式端点失败的提示：**要把服务端的 error body 读出来**。
+ *
+ * 以前流式这条路只看状态码，于是「服务端不认这条接口」只显示成
+ * 「流式规划请求失败（404）」—— 全篇最没用的那种报错。JSON 那条路会读 body
+ * （`json()` 里已经做了），流式这条路没做，两边不一致。
+ */
+async function streamError(res: Response, what: string, path: string): Promise<ApiError> {
+  const payload = (await res.json().catch(() => null)) as
+    | { ok?: boolean; error?: string; detail?: string }
+    | null
+  if (res.status === 404) {
+    return new ApiError(notFoundHint(`${apiBase()}${path}`), payload?.error || 'not-found', 404)
+  }
+  const detail = String(payload?.detail || '').trim()
+  return new ApiError(detail || `${what}请求失败（${res.status}）`, payload?.error || 'stream-failed', res.status)
+}
+
+/**
+ * 流读一半断了：给一句**能照着做**的提示。
+ *
+ * 浏览器的原生报错在这条路上没用到了极点：Chromium 抛的是
+ * `TypeError: network error`，Firefox 是 `NetworkError when attempting to fetch
+ * resource.`，Safari 是 `Load failed` —— 全是英文的「网络错误」，看不出到底是
+ * 服务端重启了、代理把连接掐了，还是机器休眠了。
+ *
+ * 而规划这一步要跑好几分钟，连接本来就容易被中间环节掐断。所以这里要说清
+ * 「流断了」并给出下一步，而不是把英文原文甩到界面上。
+ */
+function streamBroken(what: string): ApiError {
+  return new ApiError(
+    `${what}的连接在半路断了——服务端重启、反向代理超时或网络抖动都会这样。可以重试；`
+    + '若反复出现，看服务端日志确认它是不是还在跑',
+    'stream-broken',
+  )
+}
+
+/**
+ * 流式请求的 fetch 失败：**别把浏览器的原话透给用户**。
+ *
+ * Chromium 抛的是 `TypeError: Failed to fetch`，Firefox 是 `NetworkError when
+ * attempting to fetch resource.`，Safari 是 `Load failed` —— 全是英文，而且没
+ * 说是「服务没起来 / 刚被掐掉」。这一句要能照着做。
+ */
+function streamUnreachable(what: string): ApiError {
+  return new ApiError(
+    `${what}连不上服务端——确认服务还在跑（npm run dev:server），且页面是从它托管的地址打开的`,
+    'unreachable',
+  )
+}
+
 /** JSON 请求；失败时把服务端那句 detail 原样抛出（它已经是给用户看的）。 */
 async function json<T>(path: string, init: RequestInit = {}, timeoutMs = TIMEOUT.convert): Promise<T> {
   const res = await request(path, init, timeoutMs)
@@ -90,6 +160,9 @@ async function json<T>(path: string, init: RequestInit = {}, timeoutMs = TIMEOUT
     | (T & { ok?: boolean; error?: string; detail?: string })
     | null
   if (!res.ok || (payload && payload.ok === false)) {
+    if (res.status === 404) {
+      throw new ApiError(notFoundHint(`${apiBase()}${path}`), payload?.error || 'not-found', 404)
+    }
     const detail = payload?.detail || `服务端返回 ${res.status}`
     throw new ApiError(detail, payload?.error || `http-${res.status}`, res.status)
   }
@@ -142,6 +215,27 @@ export interface ServerStatus {
   served?: boolean
   /** ppt-master 的风格目录（服务端与生成时用的是同一批） */
   styles?: GenStyleInfo[]
+  /** ppt-master 的品牌目录（21 家 brand 工作区：身份层，颜色/字体/语气/图标） */
+  brands?: GenBrandInfo[]
+  /** 素材能力（配图 / 旁白）：服务端自己知道有没有配图后端、旁白后端能不能用 */
+  assets?: {
+    /** 配置了图像服务的后端名（IMAGE_BACKEND）；空 = 没配，AI 配图会跳过 */
+    imageBackend?: string
+    imageSearch?: boolean
+    narration?: { ok: boolean; provider: string; voice: string; reason: string }
+  }
+}
+
+/** 一套品牌：ppt-master 的 brand 工作区（身份，不是方法）。 */
+export interface GenBrandInfo {
+  id: string
+  name: string
+  summary: string
+  /** 品牌主色（预览用） */
+  primaryColor: string
+  tone?: string
+  /** 自带 logo 资产 */
+  hasLogo?: boolean
 }
 
 /** 一套风格：方法 + 视觉默认值，来自 ppt-master 的 style 工作区。 */
@@ -167,6 +261,14 @@ interface HealthPayload {
   features: { generate: boolean; pptxImport: boolean; pptxExport: boolean; pptxNative: boolean }
   /** ppt-master 的风格目录（14 套 style 工作区） */
   styles?: GenStyleInfo[]
+  /** ppt-master 的品牌目录（21 家 brand 工作区） */
+  brands?: GenBrandInfo[]
+  /** 素材能力（配图 / 旁白） */
+  assets?: {
+    imageBackend?: string
+    imageSearch?: boolean
+    narration?: { ok: boolean; provider: string; voice: string; reason: string }
+  }
   auth: { required: boolean }
 }
 
@@ -200,6 +302,8 @@ export async function serverStatus(force = false): Promise<ServerStatus> {
         aiHost: h.ai && h.ai.ok ? h.ai.host : '',
         aiSource: (h.ai && h.ai.source) || 'none',
         styles: Array.isArray(h.styles) ? h.styles : [],
+        brands: Array.isArray(h.brands) ? h.brands : [],
+        assets: h.assets || undefined,
         reason: convertOk ? undefined : (h.convert && h.convert.error) || undefined,
       }
     }
@@ -275,6 +379,45 @@ export async function testAiConnection(input: AiSettingsInput): Promise<AiConnec
   return r.test
 }
 
+/* ── 材料上传：文件 → 纯文本 ────────────────────────────────────────────── */
+
+/**
+ * 一份上传材料被服务端读成纯文本之后的样子。
+ *
+ * `warnings` 是**给人看的短句**，不是错误：一份扫描件 PDF 也会成功返回，
+ * 只是 text 为空、warnings 里说清为什么。调用方要把 warnings 显示出来，
+ * 否则用户会看到「材料为空」却不知道为什么。
+ */
+export interface MaterialExtract {
+  filename: string
+  /** txt | md | docx | pptx | pdf | unknown */
+  kind: string
+  chars: number
+  truncated: boolean
+  title: string
+  text: string
+  warnings: string[]
+}
+
+/** base64 之后体积会涨约 1/3，所以上传的时间窗比普通转换宽。 */
+const MATERIAL_TIMEOUT = 120_000
+
+/** 把一份文件读成纯文本（Word / PDF / PPT / TXT 都走这一条）。 */
+export async function extractMaterial(file: File): Promise<MaterialExtract> {
+  const buf = new Uint8Array(await file.arrayBuffer())
+  let bin = ''
+  // 分块拼，避免一次 String.fromCharCode 撑爆调用栈（大文件会）
+  const CHUNK = 0x8000
+  for (let i = 0; i < buf.length; i += CHUNK) {
+    bin += String.fromCharCode.apply(null, Array.from(buf.subarray(i, i + CHUNK)))
+  }
+  const b64 = btoa(bin)
+  return post<MaterialExtract>('/materials/extract', {
+    filename: file.name,
+    dataBase64: b64,
+  }, MATERIAL_TIMEOUT)
+}
+
 /* ── 第 1 阶段：材料 → 摘要 + 大纲 ─────────────────────────────────────── */
 
 export interface OutlineRequest {
@@ -289,6 +432,12 @@ export interface OutlineRequest {
   /** 风格：ppt-master 的 style id。第 1 阶段就要知道它 ——
    *  风格决定的���只是「怎么画」，还有「怎么讲」。 */
   style?: string
+  /** 品牌：ppt-master 的 brand id（mckinsey / 中国电信…）；空 = 不用品牌身份 */
+  brand?: string
+  /** 配图：'off' | 'ai' | 'web' | 'auto'。默认 off（取图要外部服务与时间）。 */
+  images?: string
+  /** 旁白：把逐页备注读成语音并嵌进 .pptx */
+  narration?: { enabled?: boolean; provider?: string; voice?: string }
   size?: { width: number; height: number }
 }
 
@@ -335,6 +484,8 @@ export interface OutlineResult {
     mode: string
     readingMode: string
     style: string
+    /** 身份层：选了哪家 brand（brand 覆盖 style 的 fallback） */
+    brand: string
     designStyle: string
     communication: {
       audience?: string
@@ -347,8 +498,14 @@ export interface OutlineResult {
   }
 }
 
-export function generateOutline(req: OutlineRequest): Promise<OutlineResult> {
-  return post<OutlineResult>('/outlines', {
+/**
+ * 大纲请求的请求体。
+ *
+ * 非流式与流式**共用这一份**：两条路必须拿到完全一样的输入，否则会出现
+ * 「有时有进度、有时没进度，但结果不一样」这种没法排查的事。
+ */
+function outlineBody(req: OutlineRequest) {
+  return {
     topic: req.topic || '',
     material: req.material ? { text: req.material, title: req.materialTitle || '' } : null,
     pages: req.pages || 9,
@@ -357,8 +514,108 @@ export function generateOutline(req: OutlineRequest): Promise<OutlineResult> {
     language: req.language || '',
     brief: req.brief || '',
     style: req.style || '',
+    brand: req.brand || '',
+    images: req.images || 'off',
+    narration: req.narration || null,
     size: req.size,
-  }, TIMEOUT.outline)
+  }
+}
+
+export function generateOutline(req: OutlineRequest): Promise<OutlineResult> {
+  return post<OutlineResult>('/outlines', outlineBody(req), TIMEOUT.outline)
+}
+
+/** 第 1 阶段 · 流式事件：stage（开始规划）/ progress（已收到多少字）/ done / error。 */
+export interface OutlineEvent {
+  type: 'stage' | 'progress' | 'done' | 'error'
+  [key: string]: unknown
+}
+
+/**
+ * 第 1 阶段 · 流式：规划要好几分钟（推理模型先「想」再写整份计划）。
+ *
+ * 为什么走 SSE 而不是普通请求 —— 实测过，**浏览器自己不会掐断**「服务端一直不
+ * 吐字节」的请求（Chrome 对一个 330 秒零字节的响应等到 340 秒照样正常返回），
+ * 所以光放宽超时是够用的。流式留着的两个理由：
+ *   ① 中间的反向代理会掐（nginx 的 proxy_read_timeout 默认 60 秒）—— 服务端一直
+ *      有字节流动，连接就不会被判死。
+ *   ② 用户在等的时候得看得见它在干活 —— progress 事件带着「已收到多少字」。
+ *
+ * 兜底：服务端自己会先超时（它讲得清是模型慢还是网络断），前端的 AbortController
+ * 只是防「服务端整个挂住」的最后一道闸，比服务端的预算长。
+ */
+export async function generateOutlineStream(
+  req: OutlineRequest,
+  onEvent: (e: OutlineEvent) => void,
+): Promise<OutlineResult> {
+  const controller = new AbortController()
+  const guard = window.setTimeout(() => controller.abort(), TIMEOUT.outline)
+  let res: Response
+  try {
+    res = await fetch(`${apiBase()}/outlines/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(outlineBody(req)),
+      credentials: 'same-origin',
+      signal: controller.signal,
+    })
+  } catch (e) {
+    clearTimeout(guard)
+    if (controller.signal.aborted) {
+      throw new ApiError('规划等太久还没回来，已经停下了。可以重试，或把页数调少一点。', 'outline-timeout')
+    }
+    /* 连响应头都没拿到：服务没起来、端口不通，或者刚被掐掉。
+       浏览器那句 "Failed to fetch" 不能直接给用户看。 */
+    throw streamUnreachable('规划流')
+  }
+  if (!res.ok || !res.body) {
+    clearTimeout(guard)
+    throw await streamError(res, '流式规划', '/outlines/stream')
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  let done: OutlineResult | null = null
+  let failure: { error?: string; detail?: string } | null = null
+  try {
+    while (true) {
+      /* 只把**读流**这一步包起来：onEvent 是界面的回调，它自己抛错不该被
+         说成「连接断了」。 */
+      let piece: ReadableStreamReadResult<Uint8Array>
+      try {
+        piece = await reader.read()
+      } catch {
+        if (controller.signal.aborted) {
+          throw new ApiError('规划等太久还没回来，已经停下了。可以重试，或把页数调少一点。', 'outline-timeout')
+        }
+        throw streamBroken('规划流')
+      }
+      const { value, done: fin } = piece
+      if (fin) break
+      buf += decoder.decode(value, { stream: true })
+      let cut = buf.indexOf('\n\n')
+      while (cut >= 0) {
+        const chunk = buf.slice(0, cut)
+        buf = buf.slice(cut + 2)
+        const line = chunk.split('\n').find((l) => l.startsWith('data: '))
+        if (line) {
+          let ev: OutlineEvent | null = null
+          try { ev = JSON.parse(line.slice(6)) } catch { ev = null }
+          if (ev) {
+            if (ev.type === 'done') done = ev as unknown as OutlineResult
+            else if (ev.type === 'error') failure = ev as any
+            onEvent(ev)
+          }
+        }
+        cut = buf.indexOf('\n\n')
+      }
+    }
+  } finally {
+    clearTimeout(guard)
+  }
+  if (failure) throw new ApiError(failure.detail || '规划没有成功', failure.error || 'outline-failed')
+  if (!done) throw new ApiError('规划流没有给出结果', 'stream-empty')
+  return done
 }
 
 /* ── 第 2 阶段：大纲 → 课件 ───────────────────────────────────────────── */
@@ -373,6 +630,12 @@ export interface DeckRequest {
   theme?: string
   /** 风格：ppt-master 的 style id（mbb-consulting / science-explainer…）；空 = 不用风格 */
   style?: string
+  /** 品牌：ppt-master 的 brand id（mckinsey / 中国电信…）；空 = 不用品牌身份 */
+  brand?: string
+  /** 配图：'off' | 'ai' | 'web' | 'auto' */
+  images?: string
+  /** 旁白：把逐页备注读成语音并嵌进 .pptx */
+  narration?: { enabled?: boolean; provider?: string; voice?: string }
   /** 当前文稿的页面尺寸：数据页画框按它缩放 */
   size?: { width: number; height: number }
   /** 内容语言（显示用的标签）；服务端会翻成 BCP-47 写进上游的锁 */
@@ -401,6 +664,9 @@ export function generateDeck(req: DeckRequest): Promise<DeckResult> {
     keyPoints: req.keyPoints || [],
     theme: req.theme || '',
     style: req.style || '',
+    brand: req.brand || '',
+    images: req.images || 'off',
+    narration: req.narration || null,
     size: req.size || null,
   }, TIMEOUT.deck)
 }
@@ -427,7 +693,9 @@ export interface NativeDeckInfo {
 
 /** 设计路线流式事件：服务端逐条推，界面逐条显示在右栏。 */
 export interface DesignEvent {
-  type: 'stage' | 'page-start' | 'page-invalid' | 'page-ok' | 'page-skipped' | 'page-error' | 'done' | 'error'
+  type: 'stage' | 'gate-repair' | 'roster-repair' | 'pm-log' | 'page-start' | 'page-retry' | 'page-progress' | 'page-invalid' | 'page-ok' | 'page-skipped' | 'page-error' | 'done' | 'error'
+  /** 逐页设计阶段的并发页数（只有 design 阶段带） */
+  concurrency?: number
   [key: string]: unknown
 }
 
@@ -441,10 +709,12 @@ export async function designDeckStream(
   req: DeckRequest,
   onEvent: (e: DesignEvent) => void,
 ): Promise<NativeDeckResult> {
-  const res = await fetch(`${apiBase()}/decks/design/stream`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  let res: Response
+  try {
+    res = await fetch(`${apiBase()}/decks/design/stream`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
       outline: req.outline,
       topic: req.topic || '',
       title: req.title || '',
@@ -452,15 +722,22 @@ export async function designDeckStream(
       keyPoints: req.keyPoints || [],
       theme: req.theme || '',
       style: req.style || '',
+      brand: req.brand || '',
+      images: req.images || 'off',
+      narration: req.narration || null,
       size: req.size || null,
       language: req.language || '',
       /* 第 1 阶段的计划：服务端据此重渲染 design_spec / spec_lock，
          并用上游的 page-context 切出这一页的 brief。 */
       plan: req.plan || null,
     }),
-  })
+    })
+  } catch {
+    /* 连响应头都没拿到：服务没起来、端口不通，或者刚被掐掉。 */
+    throw streamUnreachable('生成流')
+  }
   if (!res.ok || !res.body) {
-    throw new ApiError(`流式生成请求失败（${res.status}）`, 'stream-failed', res.status)
+    throw await streamError(res, '流式生成', '/decks/design/stream')
   }
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
@@ -468,7 +745,14 @@ export async function designDeckStream(
   let done: any = null
   let failure: { error?: string; detail?: string } | null = null
   while (true) {
-    const { value, done: fin } = await reader.read()
+    /* 同上：只有读流失败才说「连接断了」，别把界面回调的错也算到它头上。 */
+    let piece: ReadableStreamReadResult<Uint8Array>
+    try {
+      piece = await reader.read()
+    } catch {
+      throw streamBroken('生成流')
+    }
+    const { value, done: fin } = piece
     if (fin) break
     buf += decoder.decode(value, { stream: true })
     let cut = buf.indexOf('\n\n')

@@ -39,7 +39,7 @@
 //    bytes, preview-less. The app writes the thumbnail on the first save, as it
 //    does for every new document.
 
-import { configureApp } from '../../kernel/src/app.ts'
+import { configureApp, appConfig } from '../../kernel/src/app.ts'
 import { ENDPOINTS } from '../../kernel/src/endpoints.ts'
 import { verifySigned, fetchPinned, compareVersions } from '../../kernel/src/update.ts'
 import { parseDoc, type WizDeckDoc, type Slide } from '../../slides/src/model.ts'
@@ -92,7 +92,7 @@ export const manifestPath = (appId: string) => `/releases/${APPS[appId].key}/man
 // verifySigned reads the app identity (and a fork's key override) from
 // configureApp. Calling it here makes this module self-sufficient; the values
 // are the upstream slides identity, the same ones slides/src/main.ts sets.
-configureApp({ appId: APP_ID, appName: 'wizdeck/slides', manifestUrl: SLIDES_MANIFEST })
+configureApp({ appId: APP_ID, appName: 'WizDeck Studio', manifestUrl: SLIDES_MANIFEST })
 
 export interface VerifiedShell {
   version: string
@@ -190,7 +190,10 @@ export function spliceIntoShell(shellHtml: string, doc: WizDeckDoc): string {
   const body = '\n' + JSON.stringify(doc).replace(/</g, '\\u003c') + '\n'
   let out = shellHtml.slice(0, start) + body + shellHtml.slice(end)
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
-  out = out.replace(/<title>[\s\S]*?<\/title>/, `<title>${esc(doc.title)} — wizdeck/slides</title>`)
+  /* 标题后面跟的是**产品名**，不是格式标识（格式是 `wizdeck/slides`，写在文档块里）。
+     原来这里写死了一份，于是 Node 侧转出来的文件与浏览器里存出来的文件标题不一样 ——
+     一个说「… — wizdeck/slides」，一个说「… — WizDeck Studio」。同一个名字得只有一个出处。 */
+  out = out.replace(/<title>[\s\S]*?<\/title>/, `<title>${esc(doc.title)} — ${appConfig().appName}</title>`)
   // Belt: the close-tag count must not change, and the block must read back
   // as exactly the document we wrote.
   if (out.split(SCRIPT_CLOSE).length !== shellHtml.split(SCRIPT_CLOSE).length)

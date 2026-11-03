@@ -36,6 +36,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--native-objects", action="store_true",
                     help="Replace chart/table markers with native PowerPoint objects")
+    ap.add_argument("--resource-root", default="",
+                    help="Root the external image references may live under "
+                         "(default: the SVG input directory). Upstream resolves "
+                         "`../images/x.png` relative to the owning SVG and "
+                         "requires the result to stay inside the project root.")
     ap.add_argument("--transition", default="none")
     ap.add_argument("--notes-file", default="",
                     help="JSON file mapping SVG stem → speaker notes markdown")
@@ -66,10 +71,11 @@ def main(argv: list[str] | None = None) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
 
     try:
+        resource_root = Path(args.resource_root).resolve() if args.resource_root else src
         ok = create_pptx_with_native_svg(
             svg_files,
             out,
-            resource_root=src,
+            resource_root=resource_root,
             expected_viewbox=f"0 0 {args.width} {args.height}",
             pptx_structure="flat",
             transition=args.transition,

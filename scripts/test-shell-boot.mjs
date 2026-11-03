@@ -107,9 +107,9 @@ try {
   await cdp.navigate(`${srv.url}/`)
   const ready = await waitFor(cdp.evaluate, `!!(window.wizdeck && window.wizdeck.doc)`, 30_000)
   check('SPA 挂载完成（window.wizdeck.doc）', ready)
-  /* 首屏是异步决定要不要出现的（它要先问一次 /health）。等它一眼。 */
-  const startReady = await waitFor(cdp.evaluate, `!!document.querySelector('.wd-start')`, 15_000)
-  check('首屏（生成工作台）出现了', startReady)
+  /* 工作台就是第一屏：独立的首屏（生成工位）已经并进左栏的「AI 创作」。 */
+  const workbenchReady = await waitFor(cdp.evaluate, `!!document.querySelector('.ed-rail') && !!document.querySelector('.ed-thumbs')`, 15_000)
+  check('工作台出现了（左栏 + 缩略图列 + 画布 + 属性）', workbenchReady)
   if (ready) {
     const info = await cdp.evaluate(`(() => {
       const w = window.wizdeck;
@@ -122,7 +122,8 @@ try {
         hasLoadDoc: typeof w.loadDoc === 'function',
         hasMeasure: typeof w.measure === 'function',
         version: (w.updates && w.updates.version) || '',
-        startScreen: !!document.querySelector('.wd-start'),
+        workbench: !!document.querySelector('.ed-rail'),
+        startOverlay: !!document.querySelector('.wd-start'),
       };
     })()`)
     check('window.wizdeck.format 正确', info.format === 'wizdeck/slides', String(info.format))
@@ -133,6 +134,7 @@ try {
     check('loadDoc() 可用', info.hasLoadDoc === true)
     check('measure() 可用', info.hasMeasure === true)
     check('运行时版本号 = slides/package.json', info.version === APP_VERSION, `运行时 ${info.version} / package ${APP_VERSION}`)
+    check('不再有独立的起始屏（生成已并进左栏）', info.startOverlay === false, JSON.stringify(info))
   }
 
   /* 2) 按 id 打开服务端的课件：/  ?deck=dk_… */
@@ -174,10 +176,12 @@ try {
     title: window.wizdeck && window.wizdeck.doc ? window.wizdeck.doc.title : '',
     slides: window.wizdeck && window.wizdeck.doc ? window.wizdeck.doc.slides.length : 0,
     docTitle: document.title,
-    startScreen: !!document.querySelector('.wd-start'),
+    workbench: !!document.querySelector('.ed-rail'),
+    startOverlay: !!document.querySelector('.wd-start'),
   }))()`)
   check('打开的是那份稿子（标题与页数对得上）', openedInfo.slides === 1 && openedInfo.title === '从后端打开的课件', JSON.stringify(openedInfo))
-  check('打开课件时不再弹首屏', openedInfo.startScreen === false, JSON.stringify(openedInfo))
+  check('打开课件时不再弹首屏', openedInfo.startOverlay === false, JSON.stringify(openedInfo))
+  check('打开课件时工作台已就位（直接落在画布上）', openedInfo.workbench === true, JSON.stringify(openedInfo))
 
   /* 2b) COMPACT 课件：生成器落库的就是这种形状（只有 layout + role）。
          用 parseDoc 而不是 compact 感知的入口去打开它，会得到一份「页数对、

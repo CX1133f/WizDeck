@@ -17,6 +17,7 @@
    这时本文件的环境变量与 fetch 都不参与。
    ========================================================================== */
 import { AppError } from './errors.mjs'
+import { classifyNetworkError, readCompletion } from './ai-net.mjs'
 
 const ENV = {
   baseUrl: 'WIZDECK_AI_BASE_URL',
@@ -127,6 +128,8 @@ const STATUS = {
   'ai-model': 502,
   'ai-rate': 429,
   'ai-unreachable': 502,
+  /* 模型太慢（我们自己那道超时）不是「网关坏了」：504 更贴近它的意思。 */
+  'ai-timeout': 504,
   'ai-shape': 502,
   'empty-response': 502,
   'not-json': 502,
@@ -160,53 +163,146 @@ export function extractJson(text) {
 
 /** OpenAI 兼容的 chat/completions 客户端。只发 model + messages： */ 
 /* temperature 会被部分新模型拒收，max_tokens 同理，少发一个字段就少一种 400。 */
-function openAiProvider({ baseUrl, apiKey, model, host, timeoutMs = DEFAULT_TIMEOUT_MS }) {
+function openAiProvider({ baseUrl, apiKey, model, host, timeoutMs = DEFAULT_TIMEOUT_MS, retries = 2 }) {
   const endpoint = `${baseUrl.replace(/\/+$/, '')}/chat/completions`
   return {
     model,
     host,
     async complete(messages, opts = {}) {
       const limit = Number(opts.timeoutMs) || timeoutMs
-      let res
-      try {
-        res = await fetch(endpoint, {
-          method: 'POST',
-          signal: AbortSignal.timeout(limit),
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-          body: JSON.stringify({ model, messages }),
-        })
-      } catch (e) {
-        const why = e && e.name === 'TimeoutError'
-          ? `超过 ${Math.round(limit / 1000)} 秒没有响应`
-          : (e && e.message) || String(e)
-        throw aiError('ai-unreachable', `调用 ${host} 失败：${scrub(String(why), apiKey).slice(0, 200)}`)
+      /* 传输抖动重试。为什么必须：一页 SVG 要 300 秒，一次 `fetch failed` 就把这
+         300 秒的产出连同那一页一起作废（真实跑里 3 页死了 2 页）。
+         只重试**可能是抖动**的：连接错误 / 408 / 429 / 5xx。自己那道超时不重试
+         —— 那是模型真的慢，再来一次只是多等 900 秒；4xx 语义错也不重试。 */
+      const attempts = Number.isFinite(opts.retries) ? Math.max(0, opts.retries) : Math.max(0, retries)
+      const onRetry = typeof opts.onRetry === 'function' ? opts.onRetry : null
+      const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null
+      /* ★ 多带的请求字段（比如「关掉思考」的 enable_thinking）。有些端点不认，
+         那就退回不带它的版本（见 tryOnce 里的退路）—— 宁可慢，也不能因为一个
+         开关就让整稿出不来。 */
+      const extra = (opts.body && typeof opts.body === 'object') ? opts.body : null
+      for (let attempt = 0; ; attempt++) {
+        const outcome = await tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgress, extra })
+        if (outcome.ok) return { ...outcome.value, attempts: attempt + 1 }
+        const retryable = outcome.retryable && attempt < attempts
+        if (!retryable) throw outcome.error
+        const waitMs = RETRY_BACKOFF_MS[Math.min(attempt, RETRY_BACKOFF_MS.length - 1)]
+        if (onRetry) {
+          try { onRetry({ attempt: attempt + 1, waitMs, reason: outcome.error.message }) } catch { /* 观察者不影响重试 */ }
+        }
+        await sleep(waitMs)
       }
+    },
+  }
+}
 
-      const text = await res.text().catch(() => '')
-      if (!res.ok) {
-        const kind = classifyUpstream(res.status, text)
-        const raw = scrub(text, apiKey)
-        const tail = kind.say || (raw.replace(/\s+/g, ' ').trim().slice(0, 140) || '上游没有说原因')
-        throw aiError(kind.code, `${host} 返回 ${res.status}：${tail}`, raw.slice(0, 600))
-      }
+/* 两次退避：2 秒、8 秒。第三次还不行就当它是真坏了，报给调用方。 */
+const RETRY_BACKOFF_MS = [2_000, 8_000]
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-      let payload
-      try {
-        payload = JSON.parse(text)
-      } catch {
-        throw aiError('ai-shape', `${host} 的响应不是 JSON`)
-      }
-      const choice = payload && payload.choices && payload.choices[0]
-      const content = choice && choice.message && choice.message.content
-      // 有些兼容端点把正文放在 content 数组里（多段），拼起来
-      const flat = Array.isArray(content)
-        ? content.map((p) => (typeof p === 'string' ? p : (p && p.text) || '')).join('')
-        : content
-      if (typeof flat !== 'string' || !flat.trim()) {
-        throw aiError('empty-response', `${host} 没有返回正文`)
-      }
-      const truncated = !!choice && choice.finish_reason === 'length'
-      return { text: flat, model, host, truncated, usage: payload.usage || null }
+/**
+ * 「要不要让模型先想」——请求体里那个可选字段。
+ *
+ * 取值：on / off / auto。auto 不带任何字段（让模型按它自己的默认来）。
+ *
+ * 为什么值得单列一个：带 thinking 的推理模型，规划这一步**三分之二的时间花在
+ * 「想」上**（实测 kimi-k3：9 页大纲 185 秒里 123 秒是思考，剩下 81 秒才是正文）。
+ * 逐页画版面是「照着合同执行」，思考的边际收益低得多。
+ *
+ * ★ 端点不认这个字段时，ai.mjs 会自动摘掉它重问一次（见 tryOnce 的退路）——
+ *   所以这是个**优化**，不是一个「必须支持」的要求。
+ */
+export function thinkingBody(mode) {
+  const m = String(mode || 'auto').toLowerCase()
+  if (m === 'on') return { enable_thinking: true }
+  if (m === 'off') return { enable_thinking: false }
+  return null
+}
+
+/** 一次请求的成败；`retryable` 决定这条错误值不值得再来一次。 */
+async function tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgress, stream = true, extra = null }) {
+  let res
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      signal: AbortSignal.timeout(limit),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      /* 为什么带 stream:true：Node 内置 fetch 的 bodyTimeout / headersTimeout
+         默认都是 300 秒，而 AbortSignal.timeout **管不到它们** —— 写一整页 SVG
+         要 900 秒时，无论代码里写多少超时都会在 300 秒处被 undici 掐断，
+         抛出一句没头没尾的「fetch failed」。改走流式之后，响应头一到就 flush、
+         正文一帧一帧地来，「两帧之间隔多久」就不再超时。 */
+      body: JSON.stringify({
+        model, messages,
+        ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
+        /* 多带的字段放最后：它们是**可选**的开关，不是这个端点必须认识的东西。 */
+        ...(extra && typeof extra === 'object' ? extra : {}),
+      }),
+    })
+  } catch (e) {
+    const judged = classifyNetworkError(e, { limitMs: limit, host })
+    return {
+      ok: false,
+      retryable: judged.retryable,
+      error: aiError(judged.code === 'ai-timeout' ? 'ai-timeout' : 'ai-unreachable', `调用 ${host} 失败：${judged.say}`,
+        scrub(`${judged.code}: ${judged.reason || (e && e.message) || ''}`, apiKey).slice(0, 300)),
+    }
+  }
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    /* 不是每个兼容端点都认 stream:true（有的会 400）。这时候退回非流式再问
+       一次 —— 宁可慢，也不能因为上游少一个能力就让整稿出不来。 */
+    if (stream && (res.status === 400 || res.status === 422) && /stream/i.test(text)) {
+      return tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgress, stream: false, extra })
+    }
+    /* ★ 同一条退路，第二个用法：上游**不认我们多带的字段**（比如 enable_thinking）。
+       报错形状还是 400/422 —— 这时把那些字段摘掉再问一次，模型就按它自己的默认来
+       （该思考的照思考）。只退一次，不会变成无休止的重试。 */
+    if (extra && Object.keys(extra).length && (res.status === 400 || res.status === 422)) {
+      return tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgress, stream, extra: null })
+    }
+    const kind = classifyUpstream(res.status, text)
+    const raw = scrub(text, apiKey)
+    const tail = kind.say || (raw.replace(/\s+/g, ' ').trim().slice(0, 140) || '上游没有说原因')
+    return {
+      ok: false,
+      retryable: res.status === 408 || res.status === 429 || res.status >= 500,
+      error: aiError(kind.code, `${host} 返回 ${res.status}：${tail}`, raw.slice(0, 600)),
+    }
+  }
+
+  let completion
+  try {
+    completion = await readCompletion(res, { onProgress })
+  } catch (e) {
+    /* 流里带着 error 帧：上游明说了原因，不是网络问题。 */
+    if (e && e.upstreamStreamError) {
+      return { ok: false, retryable: false, error: aiError('ai-status', `${host} 在响应里报错：${e.message}`) }
+    }
+    /* 流读到一半断了：还是网络层，用同一套翻译。 */
+    const judged = classifyNetworkError(e, { limitMs: limit, host })
+    return {
+      ok: false,
+      retryable: judged.retryable,
+      error: aiError(judged.code === 'ai-timeout' ? 'ai-timeout' : 'ai-unreachable', `调用 ${host} 失败：${judged.say}`,
+        scrub(`${judged.code}: ${judged.reason || (e && e.message) || ''}`, apiKey).slice(0, 300)),
+    }
+  }
+
+  const flat = completion.text
+  if (typeof flat !== 'string' || !flat.trim()) {
+    /* 空正文多半是网关抖动或安全过滤，值得再来一次。 */
+    return { ok: false, retryable: true, error: aiError('empty-response', `${host} 没有返回正文`) }
+  }
+  return {
+    ok: true,
+    value: {
+      text: flat,
+      model,
+      host,
+      truncated: completion.finishReason === 'length',
+      usage: completion.usage || null,
     },
   }
 }
@@ -243,8 +339,7 @@ export function resolveProvider(config = {}, env = process.env) {
 
 /** 调一次模型并把它回的内容解析成 JSON；解析失败与截断各自有话说。 */
 export async function completeJson(provider, messages, opts = {}) {
-  const r = await provider.complete(messages, opts)
-  /* finish_reason=length：模型被自己的长度上限截断，JSON 必然残缺。这是**另一
+  const r = await provider.complete(messages, opts)  /* finish_reason=length：模型被自己的长度上限截断，JSON 必然残缺。这是**另一
      种病**，不该报成「模型返回的不是 JSON」——那会把人引到地址/模型名上去。 */
   if (r.truncated) {
     try {

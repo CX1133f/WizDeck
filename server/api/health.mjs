@@ -11,6 +11,8 @@
    ========================================================================== */
 import fs from 'node:fs'
 import { styleSummaries } from '../core/styles.mjs'
+import { brandSummaries } from '../core/brands.mjs'
+import { narrationCapability } from '../core/narration.mjs'
 
 export function healthHandler(ctx) {
   return async ({ query } = {}) => {
@@ -47,6 +49,16 @@ export function healthHandler(ctx) {
       /* 风格目录：ppt-master 的全套 style 工作区（方法 + 视觉默认值）。
          前端的风格选择器从这里取，**只有这一份** —— 与服务端生成时用的是同一批。 */
       styles: styleSummaries(config.root, []),
+      /* 品牌目录：ppt-master 的 brand 工作区（身份：颜色/字体/Logo/语气/图标风格）。
+         身份层在风格层**之上**（上游的优先级：brand 覆盖 style 的 fallback）。 */
+      brands: brandSummaries(config.root),
+      /* 素材能力：AI 配图要各厂商的 key（IMAGE_BACKEND），网络搜图免 key；
+         旁白默认 edge（免 key，要装 edge-tts）。 */
+      assets: {
+        imageBackend: String(process.env.IMAGE_BACKEND || ''),
+        imageSearch: true,
+        narration: narrationCapability({ env: process.env }),
+      },
       store: { kind: store.kind, dir: config.dataDir },
       frontend: {
         spa: { dir: config.staticDir, built: spaBuilt },
@@ -60,6 +72,10 @@ export function healthHandler(ctx) {
         pptxNative: !!python.ok,
         htmlExport: convertOk && shellExists,
         decks: true,
+        /* 品牌与素材（图片 / 旁白） */
+        brands: brandSummaries(config.root).length > 0,
+        images: true,
+        narration: true,
       },
       limits: {
         materialChars: config.limits.materialChars,

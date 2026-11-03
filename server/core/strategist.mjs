@@ -31,23 +31,31 @@ import { KINDS, isKnownKind } from './build-deck.mjs'
 import { parseTableData, parseChartData } from './summarize.mjs'
 import { loadSpecSchemas, validateDesignSpec, validateSpecLock } from './spec-schema.mjs'
 import { THEMES } from './build-deck.mjs'
-import { buildContract } from './theme.mjs'
+import { buildContract, scaleRoles, safeFontStack } from './theme.mjs'
 import { getStyle, styleBrief } from './styles.mjs'
+import { brandBrief, brandPalette, getBrand } from './brands.mjs'
+import {
+  imageRequestsFromPlan, imagePlanningHint, renderImageSection, renderLockImages,
+} from './images.mjs'
+import { BRAND_LIBRARY, STYLISTIC_LIBRARIES, iconLibraries, iconNames } from './icon-catalog.mjs'
 
 /**
  * 规划阶段的视觉锚点（宿主给，模型不选）。
  * 颜色优先级与 ppt-master 自己的规矩一致：风格自带色板 > 品牌身份；
  * 都没有色板的风格沿用品牌配色（品牌三主题）。
  */
-export function planAnchors({ theme, style, height, root }) {
+export function planAnchors({ theme, style, height, root, brand }) {
   const themePreset = THEMES[theme] || THEMES.brand
   const st = style ? getStyle(root, style) : null
+  /* 品牌身份层（ppt-master 的 brand 工作区）：色板覆盖 style 的 fallback。 */
+  const br = brand ? getBrand(root, brand) : null
   const contract = buildContract({
     theme: themePreset,
     outline: [],
     height: height || 1080,
     palette: st && st.palette && st.palette.length ? st.palette : null,
     paletteRoles: st && st.paletteRoles ? st.paletteRoles : null,
+    brand: br ? brandPalette(br) : null,
     style: st ? st.id : '',
   })
   const r = contract.roles
@@ -55,6 +63,8 @@ export function planAnchors({ theme, style, height, root }) {
     contract,
     style: st || null,
     styleBrief: st ? styleBrief(st) : null,
+    brand: br || null,
+    brandBrief: br ? brandBrief(br) : null,
     colors: contract.colors,
     sizes: contract.sizes,
     colorRoles: {
@@ -155,14 +165,38 @@ export function strategistSystemPrompt(ctx) {
     ``,
     `## 七、颜色与字号（宿主已经定好，你不要管）`,
     `色板与字号阶梯由宿主给定（品牌配色或所选风格自带的色板），你**不选颜色、不选字体**。`,
-    `你只负责视觉方向的**说法**（design_style / theme_name / tone / layout 那几行文字），`,
-    `执行者会照宿主给的锚点画。`,
+    `## 八、视觉风格：只能从上游目录里选一个 id`,
+    `design_style 这一行**必须**填下面这些 id 之一（上游 spec_lock 的 visual_style 只接受目录里的 id，`,
+    `执行者按它加载那一份画法规范；填自然语言等于没有风格）：`,
+    ...(ctx.visualStyles && ctx.visualStyles.ids && ctx.visualStyles.ids.length
+      ? ctx.visualStyles.ids.map((id) => `· ${id} —— ${ctx.visualStyles.byId.get(id)}`)
+      : ['·（本次没有读到风格目录，按 swiss-minimal 执行）']),
+    `另外用 theme_name / tone / layout 那几行文字说明你的视觉方向，执行者会照宿主给的锚点画。`,
+    ``,
+    `## 图标用法（这是上游执行者的画法词汇，不用就等于页面只剩文字和方块）`,
+    `选**一个**风格库填进 icon_library（一份稿最多一个，不能混用）：`,
+    ...(ctx.iconLibraries && ctx.iconLibraries.length
+      ? ctx.iconLibraries.map((x) => `· ${x.lib} —— ${x.count} 个图标`)
+      : ['·（本次没有读到图标库，icon_library 留空）']),
+    `再为需要图标的页在 pages[].icons 里给**图标名**（不带库前缀，如 "scale"、"target"、` +
+    `"bulb"、"chart-bar"），每页 0~4 个；宿主会按库里的真实文件名逐个校验，认不出的会被剔掉。`,
+    `图标只服务语义：一个要点一个图标；纯文字页就不要硬塞。`,
     ``,
     ...(style ? [
-      `## 八、本次风格（ppt-master 的 style 工作区）`,
+      `## 九、本次风格（ppt-master 的 style 工作区）`,
       style.brief,
       `★ 风格决定「怎么讲、怎么摆」：论证纪律、页面角色、构图与密度习惯都按它来。`,
       ``,
+    ] : []),
+    ...(ctx.brandBrief ? [
+      `## 十、本次品牌身份（ppt-master 的 brand 工作区）`,
+      ctx.brandBrief,
+      `★ 品牌是**身份**（颜色分工、字体、语气、图标家族），风格是**方法**（怎么论证、怎么构图）。`,
+      `  两者都守，颜色以品牌为准。`,
+      ``,
+    ] : []),
+    ...(ctx.images ? [
+      imagePlanningHint(),
     ] : []),
     `## 输出`,
     `只输出一个 JSON 对象，不要 markdown 围栏，不要解释文字。结构：`,
@@ -174,6 +208,7 @@ export function strategistSystemPrompt(ctx) {
     `  "mode": "pyramid|narrative|instructional|showcase|briefing",`,
     `  "content_strategy": "这份稿子与原材料的距离",`,
     `  "design_style": "视觉方向的一句话",`,
+    `  "icon_library": "tabler-filled",`,
     `  "theme_name": "视觉主题名",`,
     `  "tone": "语气",`,
     `  "layout": { "hierarchy_direction": "", "composition_tendency": "",`,
@@ -181,7 +216,7 @@ export function strategistSystemPrompt(ctx) {
     `  "pages": [`,
     `    { "no": 1, "part": "所属部分（可选）", "title": "页标题", "kind": "cover",`,
     `      "rhythm": "anchor", "audience_move": "", "relationships": "", "composition": "",`,
-    `      "core_message": "", "content": ["要点一", "要点二"],`,
+    `      "core_message": "", "content": ["要点一", "要点二"], "icons": ["scale"],`,
     `      "visualization": "no-template-match",`,
     `      "table": { "columns": [], "rows": [] },`,
     `      "chart": { "type": "column", "categories": [], "series": [] } }`,
@@ -224,6 +259,54 @@ export function loadVisualizationCatalog(root) {
 
 /** 页面默认的可视化引用：按页型取上游目录里最贴切的一个。 */
 export const DEFAULT_VISUALIZATION = { table: 'table/record_table', chart: 'chart/column_chart' }
+
+/**
+ * 上游的视觉风格目录（references/visual-styles/_index.md 的 id 列）。
+ *
+ * 为什么必须照目录取值：上游写死了「`visual_style` 的值只能是目录第一列的 id」，
+ * 执行者按这个 id 去加载 `visual-styles/<id>.md` 那一份画法规范。锁里写成自由
+ * 文字（"克制、专业"）时，风格文件根本不会被读到 —— 观感的差别就在这里。
+ */
+export function loadVisualStyles(root) {
+  const file = join(root, 'vendor', 'ppt-master-main', 'skills', 'ppt-master', 'references', 'visual-styles', '_index.md')
+  let text = ''
+  try { text = readFileSync(file, 'utf8') } catch { return { ids: [], byId: new Map() } }
+  const byId = new Map()
+  for (const m of text.matchAll(/\|\s*\[`([a-z0-9-]+)`\]\(\.\/[a-z0-9-]+\.md\)\s*\|\s*([^|]+?)\s*\|/g)) {
+    if (!byId.has(m[1])) byId.set(m[1], m[2])
+  }
+  return { ids: [...byId.keys()], byId }
+}
+
+/** 宿主风格 id → 上游视觉风格 id（映射不到时用 fallback，绝不写自由文字进锁）。 */
+const HOST_TO_VISUAL_STYLE = {
+  'technical-deepdive': 'dark-tech',
+  'mbb-consulting': 'editorial',
+  'consulting-decision': 'editorial',
+  'incident-postmortem': 'data-journalism',
+  'operating-review': 'data-journalism',
+  'solution-proposal': 'swiss-minimal',
+  'academic-research': 'swiss-minimal',
+  'investor-pitch': 'swiss-minimal',
+  'product-launch': 'glassmorphism',
+  'creative-pitch': 'brutalist',
+  'narrative-keynote': 'photo-editorial',
+  'workshop-teaching': 'sketch-notes',
+  'science-explainer': 'sketch-notes',
+  'duty-manual': 'blueprint',
+}
+export const DEFAULT_VISUAL_STYLE = 'swiss-minimal'
+
+export function resolveVisualStyle({ designStyle, style, catalog }) {
+  const ids = (catalog && catalog.ids) || []
+  if (!ids.length) return { id: DEFAULT_VISUAL_STYLE, mapped: false }
+  const wanted = String(designStyle || '').trim().toLowerCase()
+  const hit = ids.find((id) => id === wanted || wanted.includes(id) || id.includes(wanted))
+  if (hit) return { id: hit, mapped: true }
+  const fromHost = HOST_TO_VISUAL_STYLE[String(style || '').toLowerCase()]
+  if (fromHost && ids.includes(fromHost)) return { id: fromHost, mapped: true }
+  return { id: DEFAULT_VISUAL_STYLE, mapped: false }
+}
 
 /**
  * 语言标签 → BCP-47。上游锁里的 `primary_language` 必须是规范化的 BCP-47
@@ -289,13 +372,24 @@ export function parsePlan(raw, ctx = {}) {
   if (missingRoles.length) errors.push(`宿主没有给出语义色角色：${missingRoles.join('、')}`)
 
   const sizes = (anchorsIn.sizes || []).slice()
+  /* 字体栈先过一遍 PPT 安全性：上游把不安全字面判成硬错，带着它每一页都会被打回
+     （实测 latin=Inter 直接吃掉一整页的生成时间）。换掉的过程要写进 warnings。 */
+  const titleFont = safeFontStack(anchorsIn.titleStack || '"Arial", "PingFang SC", "Microsoft YaHei", sans-serif')
+  const bodyFont = safeFontStack(anchorsIn.bodyStack || '"Arial", "PingFang SC", "Microsoft YaHei", sans-serif')
+  for (const [label, f] of [['标题', titleFont], ['正文', bodyFont]]) {
+    if (f.replaced.length) warnings.push(`${label}字体的 ${f.replaced.join('、')} 不是 PPT 安全字面，已换成 Arial`)
+  }
   const typography = {
-    title_stack: anchorsIn.titleStack || '"Inter", "PingFang SC", "Microsoft YaHei", sans-serif',
-    body_stack: anchorsIn.bodyStack || '"Inter", "PingFang SC", "Microsoft YaHei", sans-serif',
+    title_stack: titleFont.stack,
+    body_stack: bodyFont.stack,
     body: sizes[0] || 26,
     subtitle: sizes[1] || sizes[0] || 26,
     title: sizes[2] || sizes[1] || 26,
     annotation: sizes[0] || 26,
+    /* 阶梯的**全部档位**都要进锁（角色锚点），否则执行者用了第 4/5 档就被上游
+       检查器判「undeclared font-size … exceeds the sparse-display limit」。 */
+    ladder: sizes,
+    roles: scaleRoles(sizes),
   }
   if (!sizes.length) errors.push('宿主没有给出字号阶梯')
 
@@ -331,6 +425,10 @@ export function parsePlan(raw, ctx = {}) {
       core_message: clip(p.core_message, 200),
       content: asArray(p.content).map((x) => clip(typeof x === 'string' ? x : (x && x.text) || '', 160)).filter(Boolean).slice(0, 8),
       visualization: clip(p.visualization, 60) || 'no-template-match',
+      /* 想要的图标先留着原名，等库定了再逐个校验（不在库里的会被剔掉）。 */
+      iconWanted: asArray(p.icons).map((x) => clip(x, 40)).filter(Boolean).slice(0, 4),
+      /* 图片请求（上游 §VIII 的行）：规划器只提议，宿主校验后交给取图脚本。 */
+      images: asArray(p.images).filter((x) => x && typeof x === 'object').slice(0, 2),
     }
     if (!page.title) {
       /* 没标题的页直接丢掉并说明 —— 丢一页比整份规划失败好，
@@ -399,6 +497,60 @@ export function parsePlan(raw, ctx = {}) {
     warnings.push('最后一页不是收尾页，已按收尾页处理')
   }
 
+  /* 页序必须连续：§IX 的 Slide 编号 = svg_output/ 的 NN_ 序号 = 锁里的 Pxx。
+     上面会因为「没标题」丢页，不重编号就出现 1..6,8 这样的空洞 —— 上游终检立刻
+     判「no SVG for Slide 08 / no §IX block for page 07」，导出闸门直接关死。
+     原生对象的 key 里也带页号，一起改。 */
+  pages.forEach((p, n) => {
+    p.no = n + 1
+    if (p.nativeKey) {
+      p.nativeKey = `p${String(p.no).padStart(2, '0')}-${p.table ? 'table' : 'chart'}`
+    }
+  })
+
+  /* 视觉风格：**锁里只能写上游目录的 id**（上游的硬规则），执行者按 id 加载
+     visual-styles/<id>.md 的画法规范。模型给的是自然语言方向，这里翻译成 id；
+     翻译不出来时用默认 id 并说出来 —— 写自由文字进锁等于没有风格。 */
+  const visualCatalog = ctx.visualStyles || (ctx.root ? loadVisualStyles(ctx.root) : { ids: [], byId: new Map() })
+  const styleId = resolveVisualStyle({ designStyle: obj.design_style, style: ctx.style, catalog: visualCatalog })
+  if (!styleId.mapped) {
+    warnings.push(`模型给的视觉方向没能对上上游风格目录，本次按 ${styleId.id} 的画法执行`)
+  }
+
+  /* 图标：**一份稿最多一个风格库**（上游 README 的硬规矩），且图标名必须真的在
+     库里 —— 上游 icon_sync.py 遇到不认识的名字直接非零退出，活到导出阶段就炸。
+     这里以库里的真实文件名为权威名单，认不出的当场剔掉并说出来。 */
+  const wantedLib = String(obj.icon_library || '').trim().toLowerCase()
+  const available = ctx.root ? iconLibraries(ctx.root).filter((x) => x.lib !== BRAND_LIBRARY) : []
+  let iconLibrary = ''
+  if (wantedLib && STYLISTIC_LIBRARIES.includes(wantedLib)) {
+    if (available.some((x) => x.lib === wantedLib)) iconLibrary = wantedLib
+    else warnings.push(`图标库「${wantedLib}」在本次上游资产里不存在，本稿不使用图标`)
+  } else if (obj.icon_library) {
+    warnings.push(`图标库「${obj.icon_library}」不是上游的四个风格库之一，本稿不使用图标`)
+  }
+  const inventory = new Set()
+  if (iconLibrary && ctx.root) {
+    const pool = iconNames(ctx.root, iconLibrary)
+    for (const p of pages) {
+      const kept = (p.iconWanted || []).filter((n) => pool.has(n))
+      const dropped = (p.iconWanted || []).filter((n) => !pool.has(n))
+      if (dropped.length) {
+        warnings.push(`第 ${p.no} 页的图标 ${dropped.join('、')} 不在 ${iconLibrary} 库里，已剔掉`)
+      }
+      p.icons = kept
+      kept.forEach((n) => inventory.add(n))
+    }
+  } else {
+    for (const p of pages) p.icons = []
+  }
+
+  /* 图片请求（上游 §VIII 的行）：宿主在这里做语义校验（裸文件名 / 获取方式 /
+     提示词 / 比例）。**不合格只记 warning 并丢掉那一行** —— 一张配图的问题
+     不该把整份规划毙掉（上游自己的做法也是把这一行标成 Needs-Manual）。 */
+  const imgReq = imageRequestsFromPlan({ pages })
+  for (const e of imgReq.errors) warnings.push(`图片：${e}`)
+
   return {
     ok: errors.length === 0,
     errors,
@@ -410,11 +562,15 @@ export function parsePlan(raw, ctx = {}) {
       mode,
       content_strategy: clip(obj.content_strategy, 400) || '平衡重组：保留全部实质，按叙事模式重排',
       design_style: clip(obj.design_style, 200) || clip(obj.theme_name, 80) || '清晰、专业、克制',
+      visual_style: styleId.id,
+      icon_library: iconLibrary,
+      icon_inventory: [...inventory],
       theme_name: clip(obj.theme_name, 80) || '默认主题',
       tone: clip(obj.tone, 80) || '专业、克制',
       colors,
       typography,
       layout,
+      images: imgReq.requests,
       pages,
     },
   }
@@ -475,12 +631,16 @@ export function renderDesignSpec(plan, ctx) {
   out.push(`| Reading Mode | ${plan.reading_mode} |`)
   out.push(`| Content Strategy | ${md(plan.content_strategy)} |`)
   out.push(`| Design Style | ${md(plan.design_style)} |`)
-  out.push('| AI Image Acquisition Path | not applicable |')
+  /* 这一行是上游 image_gen.py 的**闸门**：manifest 模式下它必须是
+     api / auto / host-native / manual 之一，否则上游直接退出
+     （vendor scripts/image_gen.py:427-436）。有 AI 配图时写 api。 */
+  const aiImages = (plan.images || []).filter((r) => r.via === 'ai')
+  out.push(`| AI Image Acquisition Path | ${aiImages.length ? 'api' : 'not applicable'} |`)
   out.push('| Generation Mode | continuous |')
   out.push('| Spec Refinement | disabled |')
   out.push('| Speaker Notes | enabled — 页面备注由宿主大纲携带 |')
   out.push('| Custom Animations | disabled |')
-  out.push('| Narration Audio | disabled |')
+  out.push(`| Narration Audio | ${ctx.narration ? 'enabled — 宿主按页生成 TTS 旁白并嵌入 .pptx' : 'disabled'} |`)
   out.push(`| Created Date | ${date} |`)
   out.push('')
 
@@ -501,6 +661,7 @@ export function renderDesignSpec(plan, ctx) {
   out.push('')
   out.push(`- **Mode**: ${plan.mode}`)
   out.push(`- **Visual style**: ${md(plan.design_style)}`)
+  out.push(`- **Visual style (locked id)**: ${plan.visual_style || DEFAULT_VISUAL_STYLE}`)
   out.push(`- **Theme**: ${md(plan.theme_name)}`)
   out.push(`- **Tone**: ${md(plan.tone)}`)
   out.push('')
@@ -522,6 +683,19 @@ export function renderDesignSpec(plan, ctx) {
     out.push(`| ${role} | ${c[role] || '#000000'} | ${purposes[role]} |`)
   }
   out.push('')
+  /* 上游 schema 的条件规则（design_spec.schema.json:72-85）：§VIII 里只要出现
+     一行 Acquire Via = ai，§III 就必须有「### AI Image Strategy」子标题 ——
+     缺了整个设计规格过不了上游自己的校验。 */
+  if (aiImages.length) {
+    out.push('### AI Image Strategy')
+    out.push('')
+    out.push(`- **Acquisition path**: api —— 提示词来自规划期，由上游 image_gen.py 生成`)
+    out.push(`- **Image count**: ${aiImages.length} 张（${aiImages.map((r) => r.filename).join('、')}）`)
+    out.push('- **Prompt discipline**: 画面里不烘正文、数据、项目符号与长引文 —— 文字由页面自己画')
+    out.push('- **Style anchor**: 图片与全篇同一套色板、构图习惯与视觉重心，不做另一套语言')
+    out.push('- **Crop policy**: 铺满裁切用 xMidYMid slice；完整显示用 xMidYMid meet；不改原图比例')
+    out.push('')
+  }
 
   out.push('## IV. Typography System')
   out.push('')
@@ -539,10 +713,9 @@ export function renderDesignSpec(plan, ctx) {
   out.push('')
   out.push('| Purpose | Anchor Size (px) |')
   out.push('| --- | ---: |')
-  out.push(`| Body | ${t.body} |`)
-  out.push(`| Title | ${t.title} |`)
-  out.push(`| Subtitle | ${t.subtitle} |`)
-  out.push(`| Annotation | ${t.annotation} |`)
+  const ladder = t.roles && Object.keys(t.roles).length ? t.roles : scaleRoles(t.ladder || [])
+  for (const [role, px] of Object.entries(ladder)) out.push(`| ${role} | ${px} |`)
+  out.push('| annotation | ' + (t.body || ladder.body) + ' |')
   out.push('')
 
   out.push('## V. Layout Principles')
@@ -558,10 +731,25 @@ export function renderDesignSpec(plan, ctx) {
 
   out.push('## VI. Icon Usage Specification')
   out.push('')
-  out.push('- **Primary bundled library**: none')
-  out.push('')
-  out.push('| Icon Path | Suitable Scenarios |')
-  out.push('| --- | --- |')
+  /* 图标是上游执行者的画法词汇。这里写的是**规划期定好并逐个验过名**的那一份，
+     执行者只准用这些名字；一个都不选时也照样写出来（"none"），不留含糊。 */
+  out.push(`- **Primary bundled library**: ${plan.icon_library || 'none'}`)
+  if (plan.icon_library && (plan.icon_inventory || []).length) {
+    out.push(`- **Inventory**: ${plan.icon_inventory.join(', ')}`)
+    out.push('')
+    out.push('| Icon Path | Suitable Scenarios |')
+    out.push('| --- | --- |')
+    for (const p of plan.pages) {
+      for (const name of (p.icons || [])) {
+        out.push(`| \`${plan.icon_library}/${name}\` | ${md(`第 ${p.no} 页 ${p.title}`)} |`)
+      }
+    }
+  } else {
+    out.push('- **Inventory**: none')
+    out.push('')
+    out.push('| Icon Path | Suitable Scenarios |')
+    out.push('| --- | --- |')
+  }
   out.push('')
 
   /* §VII 只在真的有图表/表格目录引用时出现（上游要求整节一起出现或整节不出现）。 */
@@ -579,10 +767,10 @@ export function renderDesignSpec(plan, ctx) {
     out.push('')
   }
 
-  out.push('## VIII. Image Resource List')
-  out.push('')
-  out.push('| Filename | Dimensions | Ratio | Purpose | Type | Image pattern | Crop Policy | Acquire Via | Status | Reference | text_policy | page_role |')
-  out.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
+  /* §VIII 图片资源表：上游要求「整节一起出现或整节不出现」。
+     表体只列**已放置**的行 —— 取图之前还没有已放置的行，节存在、表体为空；
+     取图之后由 design.mjs 就地补上（patchImageSection）。 */
+  out.push(renderImageSection(plan.images || [], ctx.imageStatuses || {}))
   out.push('')
 
   out.push('## IX. Content Outline')
@@ -669,7 +857,9 @@ export function renderSpecLock(plan, ctx) {
   out.push('')
 
   out.push('## visual_style')
-  out.push(`- visual_style: ${md(plan.design_style)}`)
+  /* 上游的硬规则：这一行的值只能是 visual-styles 目录里的 id —— 执行者据此加载
+     那一份画法规范。自然语言的描述在 design_spec §III，不在锁里。 */
+  out.push(`- visual_style: ${plan.visual_style || DEFAULT_VISUAL_STYLE}`)
   out.push('')
 
   out.push('## colors')
@@ -682,16 +872,33 @@ export function renderSpecLock(plan, ctx) {
   out.push(`- font_family: ${md(t.body_stack)}`)
   out.push(`- title_family: ${md(t.title_stack)}`)
   out.push(`- body_family: ${md(t.body_stack)}`)
-  out.push(`- body: ${t.body}`)
-  out.push(`- title: ${t.title}`)
-  out.push(`- subtitle: ${t.subtitle}`)
-  out.push(`- annotation: ${t.annotation}`)
+  /* 角色锚点：上游检查器拿这一组值判「这一页的字号是不是结构性的」。
+     阶梯的每一档都必须出现 —— 少一档，用到它的那一页就被判违规。
+     annotation 与 body 同值但语义不同（注解、脚注走这一行）。 */
+  const roles = t.roles && Object.keys(t.roles).length ? t.roles : scaleRoles(t.ladder || [])
+  const seen = new Set()
+  for (const [role, px] of Object.entries(roles)) {
+    if (!px || seen.has(role)) continue
+    seen.add(role)
+    out.push(`- ${role}: ${px}`)
+  }
+  if (!seen.has('annotation')) out.push(`- annotation: ${t.body}`)
   out.push('')
 
   out.push('## icons')
-  out.push('- library: none')
-  out.push('- inventory: none')
+  out.push(`- library: ${plan.icon_library || 'none'}`)
+  out.push(`- inventory: ${(plan.icon_inventory || []).join(', ') || 'none'}`)
+  /* 线框库的描边宽度是画法的一部分（上游默认 2）；其它库不写这一行。 */
+  if (plan.icon_library === 'tabler-outline') out.push('- stroke_width: 2')
   out.push('')
+
+  /* 图片段（上游 spec_lock_reference.md:85）：
+     `- p04: images/a.png | source=ai | crop=adaptive`
+     只有**已经取到**的图才进锁（未放置的不进）；取图之前这一段是空的。 */
+  const lockImages = renderLockImages(plan.images || [], ctx.imageStatuses || {})
+  if (lockImages.length) {
+    out.push(...lockImages)
+  }
 
   const viz = plan.pages.filter((p) => p.table || p.chart)
   if (viz.length) {
@@ -738,6 +945,10 @@ export function planToOutline(plan) {
       core_message: p.core_message,
       rhythm: p.rhythm,
       part: p.part || '',
+      /* 图标名是规划期定好的（人已改过的大纲也带过来），执行者只准用这些。 */
+      icons: (p.icons || []).slice(),
+      /* 图片请求：规划器要的那张（人改过的大纲也带过来）。 */
+      images: (p.images || []).map((x) => ({ ...x })),
     }
     if (p.table) page.table = { columns: p.table.columns.slice(), rows: p.table.rows.map((r) => r.slice()) }
     if (p.chart) page.chart = { type: p.chart.type, categories: p.chart.categories.slice(), series: p.chart.series.map((s) => ({ name: s.name, values: s.values.slice() })) }
@@ -773,19 +984,39 @@ export function applyOutlineEdits(plan, outline) {
       core_message: clip(src.core_message || base.core_message, 200),
       content: asArray(src.points).map((x) => clip(typeof x === 'string' ? x : (x && x.text) || '', 160)).filter(Boolean).slice(0, 8),
       visualization: base.visualization || 'no-template-match',
+      icons: (asArray(src.icons).length ? asArray(src.icons) : (base.icons || [])).map((x) => clip(x, 40)).filter(Boolean).slice(0, 4),
+      /* 图片请求跟着页走：人增删页之后，§VIII 的行与取图清单必须还是这一稿真正的那些。 */
+      images: asArray(src.images).length ? asArray(src.images) : (base.images || []),
     }
     if (!page.content.length) page.content = (base.content || []).slice()
+    /* 上游的 §IX 每页都要有 Audience move 与 Relationships 两行（validate 直接判
+       缺失为非法）。人改过的大纲只带 title / points，这两行必须从计划里补，
+       补不到就给一句能站得住的默认，而不是让整稿过不了闸门。 */
+    if (!page.audience_move) page.audience_move = page.core_message || `看完这一页要知道：${page.title}`
+    if (!page.relationships) page.relationships = 'none'
     if (kind === 'table') {
       const t = parseTableData(src.table || base.table)
-      if (t.columns.length >= 3 && t.rows.length >= 3) page.table = t
+      if (t.columns.length >= 3 && t.rows.length >= 3) {
+        page.table = t
+        page.nativeKey = base.nativeKey || `p${String(page.no).padStart(2, '0')}-table`
+      }
     }
     if (kind === 'chart') {
       const c = parseChartData(src.chart || base.chart)
-      if (c.categories.length >= 3 && c.series.length) page.chart = c
+      if (c.categories.length >= 3 && c.series.length) {
+        page.chart = c
+        page.nativeKey = base.nativeKey || `p${String(page.no).padStart(2, '0')}-chart`
+      }
     }
     next.pages.push(page)
   }
   if (!next.pages.length) next.pages = plan.pages
+  /* 图片清单跟着页序重算：人增删页之后，页号变了，§VIII 的行与取图清单都得跟着变。 */
+  next.images = imageRequestsFromPlan({ pages: next.pages }).requests
+  /* 图标清单跟着页走：人增删页之后，锁与 §VI 里的清单必须还是这一稿真正会用的那些。 */
+  const inv = new Set()
+  for (const p of next.pages) (p.icons || []).forEach((n) => inv.add(n))
+  next.icon_inventory = [...inv]
   return next
 }
 

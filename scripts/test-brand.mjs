@@ -275,8 +275,14 @@ if (darkBlock) {
   }
 }
 check('页面底色 = 宿主 --bg-page', /--chrome:\s*#F1F5FB/i.test(stylesCss));
-check('起始屏用极光底（var(--aurora)）', /\.wd-start \{[^}]*background: var\(--aurora\)/.test(stylesCss));
-check('起始屏面板用玻璃底（var(--glass)）', /\.wd-start-form \{[^}]*background: var\(--glass\)/.test(stylesCss));
+/* 极光底与玻璃底跟着「开始做一份新稿子」这件事走了：独立的首屏没有了，
+   那个位置现在是左栏的「AI 创作」格。所以品牌检查跟到这里 —— 断言的还是
+   同一件事（品牌蓝 + 暖橙的极光、玻璃卡片），只是换了它们现在所在的地方。 */
+check('AI 创作面板用品牌极光底（品牌蓝 + 暖橙）',
+  /\.ed-rail-panel-host\.is-ai \{[^}]*rgb\(47 128 237/.test(stylesCss) &&
+  /\.ed-rail-panel-host\.is-ai \{[^}]*rgb\(242 153 74/.test(stylesCss));
+check('AI 创作面板用玻璃底（var(--glass)）',
+  /\.ed-rail-panel-host\.is-ai \.wd-gen-block \{[^}]*background: var\(--glass\)/.test(stylesCss));
 check('旧深色工作室色已清零', !/#0B1220|#101A2C|#8CA0BD|#AEBDD2/i.test(stylesCss.replace(/\/\*[\s\S]*?\*\//g, '')));
 
 /* 字体：宿主 --font-sans 是中文族在前 */

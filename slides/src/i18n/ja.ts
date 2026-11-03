@@ -632,6 +632,8 @@ export const ja: Catalog = {
   "Opens the PowerPoint importer on WizDeck in a new tab — it turns a .pptx into a WizDeck deck. Needs an internet connection.": "WizDeck の PowerPoint 読み込みページを新しいタブで開きます。.pptx を WizDeck のデッキに変換します。インターネット接続が必要です。",
   "Export for PowerPoint…": "PowerPoint 用に書き出す…",
   "Opens the converter on WizDeck in a new tab — drop this deck’s saved file there to get a .pptx. The deck is not uploaded. Needs an internet connection.": "WizDeck の変換ページを新しいタブで開きます。このデッキの保存済みファイルをドロップすると .pptx になります。デッキはアップロードされません。インターネット接続が必要です。",
+  "Export high-fidelity PowerPoint…": "高画質 PowerPoint に書き出す…",
+  "Writes a .pptx through ppt-master — native equations, editable tables and charts. Needs Python with python-pptx on the server.": "ppt-master 経由で .pptx を書き出す：ネイティブの数式、編集可能な表とグラフ。サーバーに python-pptx 入りの Python が必要です。",
   "Reset access? Every copy you’ve sent stops syncing; only copies saved after this can join.": "アクセスをリセットしますか？送信済みのすべてのコピーが同期を停止し、以後保存したコピーだけが参加できます。",
   "Reset access…": "アクセスをリセット…",
   "Save a copy…": "コピーを保存…",

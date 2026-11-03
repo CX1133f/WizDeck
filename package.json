@@ -1,14 +1,14 @@
 {
   "name": "wizdeck",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "license": "MIT",
   "description": "WizDeck —— 前后端一体的演示引擎：输入材料自动总结成稿，原生编辑，导出原生 PPTX",
   "type": "module",
   "scripts": {
     "install:app": "npm --prefix slides install",
     "start": "node server/index.mjs",
-    "dev:server": "node --watch server/index.mjs",
+    "dev:server": "node scripts/dev-server.mjs",
     "dev": "npm --prefix slides run dev",
     "build": "node scripts/build-all.mjs",
     "build:web": "node scripts/build-web.mjs",

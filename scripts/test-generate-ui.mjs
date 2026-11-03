@@ -127,6 +127,41 @@ try {
   check('摘要回填进了编辑器', outline.summary.length > 40, outline.summary.slice(0, 40))
   check('关键结论列出来了', outline.keyPoints.length >= 1, JSON.stringify(outline.keyPoints))
 
+  /* 大纲段的新骨架：卡片分组 + 页卡 + 吸底操作条。
+     「哪些能改」和「哪些是模型说的」必须分得开 —— 所以摘要、关键结论、规划
+     建议各是一张卡，页面结构是另一块。 */
+  const cards = await cdp.evaluate(`(() => ({
+    cards: document.querySelectorAll('.wd-card').length,
+    hasSummary: !!document.querySelector('.wd-card .gen-summary'),
+    counter: (document.querySelector('[data-count="summary"]') || {}).textContent || '',
+    key: document.querySelectorAll('.wd-outline-key li').length,
+    plan: !!document.querySelector('.wd-card-plan'),
+    planBadge: (document.querySelector('.wd-card-badge') || {}).textContent || '',
+    struct: (document.querySelector('.wd-outline-structtitle') || {}).textContent || '',
+    pill: (document.querySelector('.wd-outline-pill') || {}).textContent || '',
+    addBtn: !!document.querySelector('.wd-outline-add'),
+    thumbs: document.querySelectorAll('.wd-outline-thumb').length,
+    tips: document.querySelectorAll('.wd-outline-tip').length,
+    kinds: document.querySelectorAll('.ol-kindwrap').length,
+    notes: document.querySelectorAll('.wd-outline-row .ol-note').length,
+    foot: !!document.querySelector('.wd-outline-foot'),
+    footButtons: document.querySelectorAll('.wd-outline-foot button').length,
+    rows: document.querySelectorAll('.wd-outline-row').length,
+  }))()`)
+  check('大纲段分成卡片（摘要 / 关键结论 / 规划建议）', cards.cards >= 3, `${cards.cards} 张卡`)
+  check('摘要在自己的卡里，还带字数计数', cards.hasSummary && /\d+\s*\/\s*500/.test(cards.counter), cards.counter)
+  check('关键结论是卡片里的一个列表', cards.key >= 1, `${cards.key} 条`)
+  check('AI 规划建议是可折叠的卡，徽标写明是谁生成的',
+    cards.plan && /生成/.test(cards.planBadge), cards.planBadge)
+  check('页面结构有自己的标题和页数', cards.struct === '页面结构' && /\d+\s*页/.test(cards.pill), `${cards.struct} / ${cards.pill}`)
+  check('能加页面', cards.addBtn)
+  check('每一页都有页型线稿和一条小贴士',
+    cards.thumbs === cards.rows && cards.tips === cards.rows, `${cards.thumbs} 线稿 / ${cards.tips} 贴士 / ${cards.rows} 页`)
+  check('每一页都有带图标的页型下拉和演讲备注',
+    cards.kinds === cards.rows && cards.notes === cards.rows, `${cards.kinds} 下拉 / ${cards.notes} 备注 / ${cards.rows} 页`)
+  check('底部是常驻的操作条（重新生成 + 生成 PPT）',
+    cards.foot && cards.footButtons === 2, `${cards.footButtons} 个按钮`)
+
   /* ── 2. 改一页标题，再生成原生 PPT ──────────────────────────────────── */
   console.log('\n— 改一页的标题，点「生成原生 PPT」—')
   const edited = await cdp.evaluate(`(() => {
@@ -140,11 +175,33 @@ try {
   })()`)
   check('能直接改大纲里的标题', edited === '用户改过的标题', String(edited))
   const buildLabel = await cdp.evaluate(`(document.querySelector('.wd-gen-build') || {}).textContent || ''`)
-  check('动作写的是「生成原生 PPT」', /原生\s*PPT/.test(buildLabel), buildLabel)
+  check('动作写的是「生成 PPT」', /生成\s*PPT/.test(buildLabel), buildLabel)
 
   await cdp.evaluate(`(() => { document.querySelector('.wd-gen-build').click(); return true })()`)
-  const built = await waitFor(cdp.evaluate, `!document.querySelector('.wd-start')`, 120_000)
-  check('点「生成原生 PPT」之后起始屏关掉了', built, '起始屏还在')
+  /* 生成完成后：稿子落在中间的画布上，左栏就地给出**成稿简报**（页 / 字 /
+     分钟 / 模型）。这两件事一起说明「生成 → 接着改」是一条路，不是两次跳转。 */
+  const built = await waitFor(cdp.evaluate, `(() => {
+    const d = window.wizdeck && window.wizdeck.doc
+    const done = !!document.querySelector('.wd-done')
+    return !!(d && (d.slides || []).length > 0 && done)
+  })()`, 120_000)
+  check('生成之后稿子进了画布，左栏也给出了成稿简报', built, '稿子没进画布，或左栏还停在大纲')
+  /* 概况数字以前住在「页面管理」那一栏里。那一栏没了，数字跟着稿子走到了
+     成稿简报 —— 它得是从**画布上这份真的稿子**算出来的。 */
+  const done = await cdp.evaluate(`(() => ({
+    stats: [...document.querySelectorAll('.wd-done-stat')].map((s) => ({
+      n: (s.querySelector('b') || {}).textContent || '',
+      label: (s.querySelector('span') || {}).textContent || '',
+    })),
+    meta: (document.querySelector('.wd-done-meta') || {}).textContent || '',
+    title: (document.querySelector('.wd-done-title') || {}).textContent || '',
+    back: !!document.querySelector('.wd-done-outline'),
+  }))()`)
+  check('成稿简报给了页 / 字 / 分钟',
+    done.stats.length === 3 && done.stats.every((s) => s.n && s.label),
+    JSON.stringify(done.stats))
+  check('成稿简报写着用的是哪个模型', /模型/.test(done.meta), done.meta)
+  check('成稿简报里能回到大纲继续改', done.back)
   const toast = await cdp.evaluate(`(document.querySelector('.ed-toast') || {}).textContent || ''`)
   check('编辑器确认生成了原生 PPT', /原生\s*PPT/.test(toast), toast)
   const stage2 = ai.calls.map((c) => c.user).join('\n')

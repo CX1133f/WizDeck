@@ -381,8 +381,16 @@ export function validateSpecLock(text, schema) {
     const values = Object.fromEntries(entries.map((e) => [e.key, e.value]))
     if (cond.when.field && cond.when.equals !== undefined && values[cond.when.field] !== cond.when.equals) continue
     for (const need of cond.then.required_fields || []) {
-      for (const f of (need.fields || '').split(/\s+/).filter(Boolean)) {
-        if (!(f in values)) errors.push(`章节 ${need.section} 在此条件下缺少 ${f}`)
+      /* ★ `fields` 在上游 schema 里是**数组**（`["mode_behavior"]`），不是空格分隔的
+         字符串。这里原来按字符串 split —— 于是只要锁里命中了任何一个条件
+         （mode: custom / visual_style: custom / icons.library: tabler-outline …），
+         校验就抛一句 `split is not a function`，整条规划以 500 崩掉，而不是给出一句
+         「这份锁不合规」。数组与字符串两种形状都收下。 */
+      const list = Array.isArray(need.fields)
+        ? need.fields
+        : String(need.fields || '').split(/\s+/).filter(Boolean)
+      for (const f of list) {
+        if (f && !(f in values)) errors.push(`章节 ${need.section} 在此条件下缺少 ${f}`)
       }
     }
   }

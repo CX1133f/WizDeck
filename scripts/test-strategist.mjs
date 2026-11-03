@@ -58,6 +58,8 @@ function fakePlan() {
     mode: 'instructional',
     content_strategy: '紧贴原文：按口诀表本身的顺序讲，不重组结构',
     design_style: '清晰、克制、留白多',
+    /* 图标：选一个上游风格库 + 两个真存在的名字 + 一个不存在的（须被剔掉并说明）。 */
+    icon_library: 'tabler-filled',
     theme_name: '课堂讲义',
     tone: '亲切、专业',
     layout: {
@@ -76,6 +78,7 @@ function fakePlan() {
         core_message: '6 以内的乘法口诀是有规律的',
         content: ['给小学三年级学生的口诀课'],
         visualization: 'no-template-match',
+        icons: ['clock', 'bulb', 'not-a-real-icon-name'],
       },
       {
         no: 2, part: '', title: '口诀表总览', kind: 'table', rhythm: 'dense',
@@ -160,6 +163,13 @@ try {
   check('锁里有每页节奏行', (art.specLock.match(/- P\d\d: (anchor|dense|breathing)/g) || []).length === 3)
   check('锁里有沟通段（上游的沟通追溯靠它）', /^## communication$/m.test(art.specLock))
   check('锁里有页面可视化引用', /^## page_visualizations$/m.test(art.specLock) && /- P02: table\/record_table/.test(art.specLock))
+  /* 图标：库与清单进锁，§VI 有逐图标的场景行，库里没有的名字在规划期就被剔掉。 */
+  check('锁里的图标库是选定的那一个', /^- library: tabler-filled$/m.test(art.specLock), art.specLock.split(/\r?\n/).filter((l) => /^(## |- library|- inventory)/.test(l)).join(' | '))
+  check('锁里的图标清单只含库里真存在的名字',
+    /- inventory: clock, bulb/.test(art.specLock) && !/not-a-real-icon-name/.test(art.specLock))
+  check('§VI 列出每个图标的用途行', /`tabler-filled\/clock`/.test(art.designSpec) && /`tabler-filled\/bulb`/.test(art.designSpec))
+  check('越界的图标名被说出来（不静默改）',
+    (parsed.warnings || []).some((w) => /不在 tabler-filled 库里/.test(w)), (parsed.warnings || []).join(' / '))
   check('禁用项用的是上游技术基线', /## forbidden/.test(art.specLock) && /foreignObject/.test(art.specLock))
 
   /* 校验器本身也要能判错（否则「通过」没有意义）。 */
@@ -171,6 +181,14 @@ try {
   check('校验器会拒残留的 [fill] 占位符', !validateDesignSpec(withFill, schemas.design).ok)
   const badLock = art.specLock.replace('- mode: flat', '- mode: sideways')
   check('校验器会拒非法枚举', !validateSpecLock(badLock, schemas.lock).ok)
+  /* ★ 命中「条件」的锁：上游 schema 里 required_fields[].fields 是**数组**。
+     这里原来按字符串 split，于是命中条件就抛 `split is not a function` ——
+     整条规划以 500 崩掉，而不是给出一句「这份锁不合规」。 */
+  const condLock = art.specLock.replace('- library: tabler-filled', '- library: tabler-outline')
+  const condRes = validateSpecLock(condLock, schemas.lock)
+  check('★ 命中条件的锁不会把校验器打崩（改成报不合规）',
+    condRes && condRes.ok === false && Array.isArray(condRes.errors), JSON.stringify(condRes && condRes.errors))
+  check('★ 缺的那个条件字段被点名', condRes.errors.some((e) => /stroke_width/.test(e)), condRes.errors.join(' / '))
 
   /* ── 3. 规划缺口即拒 / 死引用即改 ────────────────────────────────── */
   console.log('\n— 规划：缺口即拒，死引用即改 —')

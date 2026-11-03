@@ -129,21 +129,43 @@ try {
       d.inspected && d.inspected.tables >= 1 && d.inspected.charts >= 1, JSON.stringify(d.inspected))
     check('提示里说明了原生对象', /原生对象/.test((designed.warnings || []).join('\n')), (designed.warnings || []).join('\n'))
 
-    /* 风格的方法层真的进了模型提示词。 */
-    const svgCall = [...ai.calls].reverse().find((c) => /演示版面设计师/.test(c.system))
+    /* ★ 还原度的判据：这一稿必须跑在**上游项目**里，角色提示词来自上游原文，
+       导出由上游 svg_to_pptx.py 完成 —— 不是宿主编译器代劳。 */
+    check('生成走的是上游 ppt-master 项目路线', d.route && d.route.mode === 'ppt-master',
+      JSON.stringify(d.route || {}))
+    check('上游结构闸门（project_manager.py validate）没有报错', d.route && !(d.route.validateErrors || []).length,
+      JSON.stringify((d.route && d.route.validateErrors) || []))
+    check('角色提示词来自上游 Executor 原文',
+      !!(d.route && d.route.roleFiles && d.route.roleFiles.includes('executor-base.md') && d.route.roleFiles.includes('shared-standards-core.md')),
+      JSON.stringify((d.route && d.route.roleFiles) || []))
+    check('上游导出闸门通过（终检没有错误）', d.route && !(d.route.gateErrors || []).length,
+      JSON.stringify((d.route && d.route.gateErrors) || []).slice(0, 300))
+
+    /* 风格的方法层真的进了模型提示词。
+       判据要路线中立：两条路线（上游 Executor 角色原文 / 宿主的压缩契约）都把
+       方法写进 system，但称呼不同 —— 用两条路线共有的 `data-pptx-page-role` 认。 */
+    const svgCalls = ai.calls.filter((c) => /data-pptx-page-role|演示版面设计师/.test(c.system))
+    const svgCall = [...svgCalls].reverse()[0]
     check('风格的方法进了系统提示词', !!svgCall && /金字塔|结论先行|叙事模式/.test(svgCall.system),
       svgCall ? svgCall.system.slice(0, 200) : '没有 SVG 阶段的调用')
-    check('风格提示里写了「全篇一致」', !!svgCall && /全篇一致/.test(svgCall.system))
-    check('数据页给了槽位协议', !!svgCall && /wizdeck-native-slot/.test(svgCall.system))
+    check('风格提示里写了「全篇一致」', svgCalls.some((c) => /全篇一致/.test(c.system)))
+    /* 槽位协议只出现在数据页那一页的提示里，所以整批页提示里找。 */
+    check('数据页给了槽位协议', svgCalls.some((c) => /wizdeck-native-slot/.test(`${c.system}\n${c.user}`)),
+      `${svgCalls.length} 次页提示里都没有槽位协议`)
     /* 第 2 阶段的页 brief 来自上游的 page-context（不是我们自己编的模板）：
        提示词里应带 §IX 的 Audience move / Relationships 与本页节奏。 */
-    const pageCall = [...ai.calls].reverse().find((c) => /演示版面设计师/.test(c.system) && /Audience move/.test(c.user))
+    const pageCall = [...svgCalls].reverse().find((c) => /Audience move/.test(c.user))
     check('页 brief 来自上游的 page-context（含 Audience move / Relationships）',
       !!pageCall && /Audience move/.test(pageCall.user) && /Relationships/.test(pageCall.user),
       pageCall ? pageCall.user.slice(0, 300) : '没有找到带 brief 的页提示')
     check('页 brief 带着跨页锚点（沟通契约 / 色板 / 节奏）',
       !!pageCall && /核心信息/.test(pageCall.user) && /色板/.test(pageCall.user) && /本页节奏/.test(pageCall.user),
       pageCall ? pageCall.user.slice(0, 300) : '没有找到带 brief 的页提示')
+    /* 数据页：上游那一份可视化模板的**原文**要进这一页的提示（继承画法，不是发明）。 */
+    check('数据页带上游模板原文进页提示',
+      svgCalls.some((c) => /本页要继承的上游模板/.test(c.user) && /<svg[\s>]/.test(c.user.split('本页要继承的上游模板')[1] || '')),
+      '没有一页带模板')
+
     /* 上游 brief 是「方法层」，**不顶掉**宿主的权威内容：人改过的大纲才是
        这一页该画什么，而且没有 Python（拿不到 brief）时它是模型唯一的内容。
        少了这一段，页提示就只剩一个标题 —— 模型画不出东西。 */

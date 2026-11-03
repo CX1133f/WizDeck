@@ -26,6 +26,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const GROUPS = [
   { name: '构建产物（前端 + 单文件外壳）', cmd: ['scripts/build-all.mjs'] },
   { name: '接口约定与边角', cmd: ['scripts/test-server-api.mjs'] },
+  { name: '退出时不掐断在途请求（长请求的安全网）', cmd: ['scripts/test-graceful-shutdown.mjs'] },
+  { name: '流断了要给人话（不能透传 network error）', cmd: ['scripts/test-stream-broken-ui.mjs'] },
   { name: '品牌与色板', cmd: ['scripts/test-brand.mjs'] },
   { name: '前端与外壳冒烟', cmd: ['scripts/test-shell-boot.mjs'] },
   { name: 'PPTX 往返（原生表格/图表）', cmd: ['scripts/test-server-pptx.mjs'] },
@@ -35,8 +37,16 @@ const GROUPS = [
   { name: '生成按钮（真点一次）', cmd: ['scripts/test-generate-ui.mjs'] },
   { name: '设计契约（模型写 SVG → ppt-master 编译 → 回读）', cmd: ['scripts/test-design.mjs'] },
   { name: '设计契约的强制执行（越界回喂）', cmd: ['scripts/test-theme.mjs'] },
+  { name: '逐页并发（提速的同时不能乱序、不能丢一致性）', cmd: ['scripts/test-design-concurrency.mjs'] },
+  { name: '上游项目链（init→validate→检查→finalize→导出→回读）', cmd: ['scripts/test-pm-project.mjs'] },
   { name: '主线（ppt-master 生成原生 PPT + 风格 + 原生对象）', cmd: ['scripts/test-design-route.mjs'] },
   { name: '规划阶段（ppt-master 的 Strategist → design_spec / spec_lock）', cmd: ['scripts/test-strategist.mjs'] },
+  { name: '「要不要先想」开关（发到上游 + 端点不认时摘字段重问 + JSON 写坏重试）', cmd: ['scripts/test-thinking.mjs'] },
+  { name: '工作台布局（四区 + 左栏单面板 + 三个标签 + 顶栏）', cmd: ['scripts/test-workbench-layout.mjs'] },
+  { name: '材料抽取（Word / PDF / PPT / TXT → 纯文本）', cmd: ['scripts/test-material-extract.mjs'] },
+  { name: '上游网络层（流式 + 错误翻译）', cmd: ['scripts/test-ai-transport.mjs'] },
+  { name: '单页失败不拖垮整稿（抖动重试 + roster 与文件一起重排）', cmd: ['scripts/test-resilience.mjs'] },
+  { name: '品牌 / 图片 / 旁白三层能力', cmd: ['scripts/test-assets.mjs'] },
 ]
 
 const results = []

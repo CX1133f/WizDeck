@@ -21,6 +21,24 @@ npm start                      # → http://127.0.0.1:4177/
 - `/api/v1/*` 接口
 - `/shell` 单文件外壳（可下载、可双击打开的 `.wizdeck.html`）
 
+#### 开发时：改完代码自动生效
+
+```bash
+npm run dev:server             # 盯着 server/ 与 convert/src/
+```
+
+它和 `node --watch` 的区别不是「有没有自动重载」，而是**重启时会不会掐断在途
+请求**：规划这一步要跑好几分钟（第 2 阶段逐页写版面更久），硬杀进程会把浏览器
+那头的流读到一半断掉 —— 界面上只剩一句 Chromium 的 `TypeError: network error`，
+看不出发生了什么。
+
+所以守护做两件事：
+
+- **只盯源码目录**。运行期生成的东西（转换器打包产物、课件、上游工程目录）一概
+  不看 —— 那些不该触发重启。
+- **先排空再换进程**。服务收到重启请求后不再接新连接，把在途请求做完才退出，
+  守护再起一个新的。
+
 ### b. 挂进现有的 Express / Connect 应用
 
 `createApp()` 产出的 `handler(req, res)` 就是一个普通的 Node 请求处理器，
@@ -124,16 +142,23 @@ server/
     strategist.mjs     ppt-master 的规划层：沟通契约 / 叙事模式 / roster，
                        渲染上游语法的 design_spec.md + spec_lock.md
     spec-schema.mjs    按**上游自己的 JSON schema** 校验那两份产物
-    pptmaster.mjs      上游项目目录（落 spec + svg_output/）与上游 CLI 调用
-    styles.mjs         ppt-master 的 style 工作区目录（14 套）
-    summarize.mjs      材料归一 → 摘要 + 页级大纲（含词表裁剪）
+    pm-project.mjs     上游**真项目**的整条命令链（init/scaffold/validate/page-context/
+                       逐页与终检/拆讲稿/finalize/svg_to_pptx）
+    executor-role.mjs  把上游 Executor 的角色文件原文装进系统提示词（按锁里的 mode /
+                       visual_style 加载对应分册）
+    styles.mjs         ppt-master 的 style 工作区目录（14 套，方法层）
+    brands.mjs         ppt-master 的 brand 工作区目录（21 家，身份层；brand 覆盖 style）
+    images.mjs         图片规划与取图：§VIII 清单 / 图片池 / SVG 引用硬规则
+    narration.mjs      旁白能力判定 + 上游 audio/manifest.json 读回
+    summarize.mjs      材料归一 + 表格/图表数据解析器
     build-deck.mjs     大纲/模型输出 → compact 课件（版式、画框、降级）
-    design.mjs         模型逐页写合同 SVG → ppt-master 编译 → 原生对象注入
+    design.mjs         模型逐页写合同 SVG → 上游三条命令导出 → 原生对象注入 → 回读
     native-objects.mjs 槽位 → 真表格 / 真图表载荷（上游 JSON-first 契约）
     pptx-inspect.mjs   编译产物的原生对象核验（包里数到几个真表格 / 真图表）
     native-deck.mjs    compact → 展开 → 原生 .pptx → 回读成可编辑完整文档
     ai-settings.mjs    网页配置：运行时解析 + data/ai-settings.json（0600）
     ai.mjs             OpenAI 兼容客户端（唯一持有密钥的地方）
+    ai-net.mjs         网络层：把 Node 的原始异常翻译成人话 + 读流式（SSE）响应
     material.mjs       输入材料归一
     pptx.mjs           零依赖 PPTX 读写（esbuild 打包 convert/src）
     native.mjs         高保真路线（ppt-master / Python，可选）
@@ -152,14 +177,15 @@ server/
 
 | 方法 | 路径 | 作用 |
 |---|---|---|
-| GET | `/health` | 能力面：模型、Python、转换器、仓库、**风格目录**、上限；**不含密钥** |
+| GET | `/health` | 能力面：模型、Python、转换器、仓库、**风格目录**、**品牌目录**、**素材能力（图片/旁白）**、上限；**不含密钥** |
 | GET | `/settings/ai` | 当前模型配置；只回 `baseUrl/model/keySet/source`，**不回密钥** |
 | PUT | `/settings/ai` | 保存网页模型配置（`apiKey` 留空 = 沿用旧密钥） |
 | DELETE | `/settings/ai` | 清除网页配置，回落到环境变量 / 未配置 |
 | POST | `/settings/ai/test` | 用草稿值测试上游连通性 |
 | POST | `/outlines` | 材料/主题 → **ppt-master 的规划产物**：摘要 + 可编辑大纲 + `design_spec.md` / `spec_lock.md` + 机器可读 `plan` |
+| POST | `/outlines/stream` | 同上，SSE 推「开始规划 / 已收到多少字 / 规划好了 / 出错了」——第 1 阶段要好几分钟，界面得看得见它在动 |
 | POST | `/decks` | 大纲 → **compact** 课件并入库；或直接存一份 `doc`（不经模型） |
-| POST | `/decks/design` | 大纲（+`plan`）→ 模型逐页写版面 → ppt-master 编译 → **完整可编辑文档**（主线） |
+| POST | `/decks/design` | 大纲（+`plan`）→ 模型逐页写版面 → ppt-master 编译 → **完整可编辑文档**（主线；可带 `brand` / `images` / `narration`） |
 | POST | `/decks/design/stream` | 同上，SSE 逐页推事件（进度 / 校验原因 / 跳过） |
 | POST | `/decks/native` | 大纲 → 原生 `.pptx` → **完整可编辑文档**（无 Python 时的兜底） |
 | GET | `/decks` | 课件列表（`limit` / `offset`，不含 doc） |
@@ -191,6 +217,65 @@ server/
 用草稿值调一次上游；它也不回密钥。写操作要求同源（或 `WIZDECK_CORS_ORIGINS`
 白名单），避免跨站页面改掉模型配置。
 
+#### 上游怎么调（两件必须知道的事）
+
+**一、默认走流式（SSE）。** Node 内置 `fetch`（undici）的 `headersTimeout` 与
+`bodyTimeout` 默认都是 **300 秒**，而 `AbortSignal.timeout` **管不到它们** —— 它只管
+「整个请求」，管不到「响应头什么时候到」「两帧之间隔多久」。所以一条「写一整页
+SVG」的请求（实测要 900 秒）无论代码里写多少超时，都会在 300 秒处被 undici 自己
+掐断，抛出一句没头没尾的 `fetch failed`。改走流式之后：响应头一到就 flush、正文
+一帧一帧地来，「两帧之间隔多久」就不再超时。实测跨过 341 秒仍能拿到完整正文与
+usage。
+
+不认 `stream: true` 的兼容端点会自动退回非流式再问一次（退回时不再带
+`stream_options`），不会因为上游少一个能力就让整稿出不来。
+
+**二、网络错误要翻译，不要甩 `fetch failed`。** Node 的 `fetch` 抛的是
+`TypeError: fetch failed`，真正的原因藏在 `cause` 里（`UND_ERR_BODY_TIMEOUT` /
+`ECONNRESET` / `ENOTFOUND` / `CERT_HAS_EXPIRED` …）。`core/ai-net.mjs` 把它翻成
+一句能照着做的话，并且**按原因决定要不要再来一次**：
+
+| 原因 | 说给用户的话 | 再来一次吗 |
+|---|---|---|
+| `UND_ERR_HEADERS_TIMEOUT` / `UND_ERR_BODY_TIMEOUT` | 模型 N 秒没有开始应答 / 没有吐出新内容，这条连接被掐断了 | 是 |
+| `ECONNRESET` / `UND_ERR_SOCKET` / `EPIPE` | 连接被上游断开了 | 是 |
+| `ENOTFOUND` | 这个域名解析不出来 —— 检查地址有没有拼错，或本机 DNS 是否正常 | **否**（再试也一样） |
+| `CERT_HAS_EXPIRED` / `ERR_TLS_CERT_ALTNAME_INVALID` | 证书过期 / 域名对不上 —— 这是对方该换证书的事 | **否** |
+| `EAI_AGAIN` | 域名解析暂时失败（DNS 抖动） | 是 |
+
+自己那道超时（`TimeoutError`）不算网络故障：那是模型真的慢，再来一次只是多等。
+
+**三、整稿失败要说的是哪一件事。** 所有页都**没调到模型**（网络断了 / 上游挂了 /
+额度没了）与所有页**版面不合规**（颜色越界、文字溢出）是两件事：前者要修连接或换
+模型，后者要改提示词。前者报 `design-model-unreachable`（502），后者报
+`design-all-failed`（422）；`warnings` 里也分开说。调不通时整稿会提前
+收手 —— 继续跑只是让用户白等（并发下这个上限是「并发档位 + 1」页，见下面第 2 阶段）。
+
+**四、两个阶段的预算是两笔账。** 第 1 阶段（规划）要出一整份计划（沟通契约 +
+roster + 每页要点），比「一次普通调用」大得多；带 thinking 的推理模型光是「想」就
+三四分钟。实测第 1 阶段 5 页要 127 秒、9 页超过 180 秒 —— 所以它有**独立的**预算
+（`WIZDECK_AI_OUTLINE_TIMEOUT_MS`，默认 10 分钟），不要再压回 180 秒。
+第 2 阶段是逐页写 SVG，每页 900 秒（`design.mjs` 的 `pageTimeoutMs`）。
+
+前端那边也要跟着长：`slides/src/api.ts` 的 `TIMEOUT.outline` 必须**比服务端多等
+一会儿**，这样超时是**服务端**说出来的（它讲得清是模型慢还是网络断），而不是浏览器
+先掐掉、用户只看到一句「没有在预期时间内返回」。
+
+**五、第 1 阶段也走流式。** 规划要好几分钟，界面上不能只剩一个不动的按钮，所以有
+`POST /outlines/stream`（与 `/outlines` **共用同一段逻辑**，给出的规划完全一致）：
+事件是 `stage`（开始规划）→ `progress`（`chars` 已收到多少字 / `reasoningChars`
+想了多少字）→ `done` / `error`。`reasoningChars` 是给推理模型准备的：它们先「想」
+一两分钟才吐正文，只报正文的话这段时间进度一直是 0，看着就像卡住了。
+
+出错的形状很重要：错误是**流里的一条 `error` 事件**，不是一个裸的 HTTP 错误 ——
+裸错误的话界面什么都显示不出来。
+
+为什么流式值得多这一条路（实测过，别照抄旧结论）：**浏览器自己不会掐断**「服务端
+一直不回字节」的请求 —— Chrome 对一个 330 秒零字节的响应等到 340 秒照样正常返回。
+所以光放宽超时是够用的。留流式的理由是另外两个：① 中间的反向代理会掐（nginx 的
+`proxy_read_timeout` 默认 60 秒），让连接一直有字节流动就不会被判死；② 用户在等的
+时候得看得见它在干活。
+
 ### 第 1 阶段：`POST /outlines`
 
 这一步走的是 **ppt-master 的 Strategist**：模型按上游的方法产出沟通契约、叙事模式、
@@ -206,7 +291,11 @@ JSON schema** 判定（读上游的 schema 文件，不写镜像规则）。Pyth
   "pages": 9,
   "audience": "家长", "tone": "formal", "language": "zh-Hans", "brief": "必须包含…",
   "theme": "brand|aurora|night|",
-  "style": "mbb-consulting|",              // 可选：ppt-master 的 style 工作区
+  "style": "mbb-consulting|",              // 可选：ppt-master 的 style 工作区（方法层）
+  "brand": "gov-blue|",                   // 可选：ppt-master 的 brand 工作区（身份层）
+  "images": "off|ai|web|auto",           // 可选：是否让规划器提图片要求（默认 off）
+  "narration": { "enabled": false, "provider": "edge", "voice": "…" },
+  "thinking": "on|off|auto",                  // 可选：要不要让模型先想（覆盖 WIZDECK_AI_THINKING_OUTLINE）
   "size": { "width": 1920, "height": 1080 }
 }
 // 响应
@@ -240,7 +329,7 @@ JSON schema** 判定（读上游的 schema 文件，不写镜像规则）。Pyth
                  "rhythm": "anchor|dense|breathing",
                  "nativeKey": "p02-table" } ]      // 仅数据页有；= §IX 的 Native-ready
   },
-  "planMeta": { "mode": "…", "readingMode": "…", "style": "…", "designStyle": "…", "communication": { … } }
+  "planMeta": { "mode": "…", "readingMode": "…", "style": "…", "brand": "…", "designStyle": "…", "communication": { … } }
 }
 ```
 
@@ -269,7 +358,11 @@ style，模型**不选 HEX、不选字号**；散文里的色彩倾向只进提�
 ```jsonc
 { "outline": [...], "title": "…", "summary": "…", "topic": "…",
   "theme": "brand|aurora|night|",
-  "style": "mbb-consulting|",            // 可选：ppt-master 的 style 工作区
+  "style": "mbb-consulting|",            // 可选：ppt-master 的 style 工作区（方法层）
+  "brand": "gov-blue|",                 // 可选：ppt-master 的 brand 工作区（身份层）
+  "images": "off|ai|web|auto",          // 可选：取图方式（默认 off）
+  "narration": { "enabled": false, "provider": "edge", "voice": "…" },
+  "thinking": "on|off|auto",                  // 可选：要不要让模型先想（覆盖 WIZDECK_AI_THINKING_DESIGN；实测这一段别关）
   "size": { "width": 1920, "height": 1080 },
   "language": "zh-Hans",                 // 可选：进 spec 的 primary_language
   "plan": { … }                          // 可选：第 1 阶段拿到的 plan
@@ -288,20 +381,106 @@ metadata name）。
 页面角色、构图 / 密度 / 装饰 / 颜色分工），色板进 `spec_lock`（自带色板的用它自己的，
 没有的沿用品牌配色）。**全篇一致**是硬要求。
 
-**第 2 阶段怎么用上游。** 宿主先把 `design_spec.md` + `spec_lock.md` 落进一个**上游
-项目目录**（同目录再有 `svg_output/`），然后逐页：
+`brand` 取 `GET /health` 里 `brands` 列出的 id（ppt-master 的 21 家 brand 工作区）。
+它管的是**身份**（颜色 / 字体 / Logo / 语气 / 图标家族），方法仍由 `style` 负责 ——
+这与上游 `templates/styles/README.md` 写的优先级一致：**身份值 brand 覆盖 style 的
+fallback，方法与证据纪律归 style，style 永远不提供结构**。品牌色板直接进 `spec_lock`，
+品牌语气与图标家族进规划提示词。
 
-1. 调上游 `project_manager.py page-context <dir> P07 --pretty` 切出**结构化页 brief**
-   （`global` = 沟通契约 / 色板 / 字体 / 画布 / 节奏，`page_context.brief_markdown`
-   = 这一页要写什么）。模型写版面前的提示词 = **上游 brief** + **跨页锚点** +
-   **宿主落地要求**（页型 / 数据槽位协议 / `data-pptx-page-role`）三段。
-2. 模型写出合同 SVG，落到项目的 `svg_output/`。
-3. 用**项目模式**跑上游检查器：`svg_quality_checker.py <dir> --stage page --page NN.svg`
-   —— 只有项目模式才会找到同目录的 `spec_lock.md`，**色板 / 字体 / 字号与锁对齐这一整层
-   检查才真正跑起来**（单文件模式跑不到）。没落 spec 时才退回旧的单文件检查。
-4. 原生对象按规划期定好的 key 注入（`data-pptx-replace-with` + 上游 JSON-first 契约：
-   `data-pptx-native-authority="json"` + 坐标齐全的 `<metadata type="application/json">`，
-   表用 `ppt-master.semantic-table.v2`）。
+### 三块素材能力：品牌 / 图片 / 旁白
+
+这三块都走**上游自己的命令与文件**，宿主只做编排与接线。
+
+#### 品牌（`core/brands.mjs`）
+
+上游的 brand 工作区形状与 style 一样（`templates/brands/<id>/templates/design_spec.md`），
+但语义正交。宿主以 `brands_index.json` 为**唯一发现源**（上游的规矩：不扫目录），
+解析它的 frontmatter 与 §I–§VI：§I 概览、§II 色板、§III 字体、§IV Logo、§V 语气、
+§VI 图标风格（后三节是 `- Key: value` 列表，不是表格 —— 两种写法都要认）。
+
+选中的品牌会做两件事：色板/字体进 `spec_lock` 的语义色角色，方法与语气进规划提示词。
+`brand` 与 `style` 可以同时给，此时**品牌覆盖风格的色板**，方法仍来自风格。
+
+#### 图片（`core/images.mjs`）
+
+上游把配图当成**两件事**：规划期在 §VIII 写一张「素材清单」，导出期按清单把图**嵌进
+`.pptx`**。宿主的接法：
+
+1. `images: "ai" | "web" | "auto"` 打开后，规划器才会提图片要求（§VIII 的 12 列：
+   `Filename / Dimensions / Ratio / Purpose / Type / Image pattern / Crop Policy /
+   Acquire Via / Status / Reference / text_policy / page_role`）。
+2. 建完上游项目后，宿主跑上游的 `image_gen.py`（AI 配图）或 `image_search.py`
+   （网络搜图，免 key）去取图，产物落在项目的 `images/` 下。
+3. **只把「已放置」的行写进 §VIII**（上游终检把没取到的行判成
+   `planned_image_missing_lock`，闸门会直接关死）；取失败的记 `Needs-Manual` 而不是
+   `Failed`（上游的终态口径是 ai→{Generated, Needs-Manual} / web→{Sourced,
+   Needs-Manual} / user→{Existing, Needs-Manual}），并进 `warnings`。
+4. 同时把每张图写进 `spec_lock` 的 `## images` 段（上游写法
+   `- p04: images/a.png | source=ai | crop=adaptive`）—— **两处都要有**，这是上游检查器
+   的硬要求（`svg_image_missing_spec` / `locked_image_missing_spec`）。
+5. SVG 里用**上游写法**引用：`../images/x.png`（基准是 SVG 自身目录，必须留在项目根内）。
+   宿主把这条做成硬校验：禁 `http(s):`、禁 `file://`、禁绝对路径、禁不在清单里的文件、
+   禁缺宽高、禁同时写 `href` 与 `xlink:href`。
+6. 产物只**就地改写**（改 §VIII 表体、§I 的闸门行、§III 的 AI Image Strategy、锁的
+   images 段），不整篇重渲染 —— 用户审过的稿子不该被悄悄换掉。
+
+两个上游的硬约束也要照做：§VIII 出现 `ai` 行时 §III 必须有 `### AI Image Strategy`
+（`design_spec.schema.json` 的条件规则），以及 §VIII 的 `Type` 列**不能写 `Source`**
+（上游语义里 `Source` = 只喂衍生物、不放置、不上锁）；放置的行按 `Acquire Via` 取默认
+类型（ai→Illustration / web→Photograph / user→Image / placeholder→Placeholder）。
+
+**降级**：没配 `IMAGE_BACKEND`（AI 配图要各厂商的 key）时宿主先自己判一次，直接跳过
+取图并记 warning，不会跑一遍再失败；网络搜图免 key，可直接用。
+
+#### 旁白（`core/narration.mjs`）
+
+上游的旁白是一条独立 stage：`notes/*.md` → `notes_to_audio.py` → `audio/<stem>.mp3`
++ `.srt` + `audio/manifest.json`，导出时用 `svg_to_pptx.py --recorded-narration` 把音频
+塞进 `ppt/media/narration<N>.mp3` 并按音频时长写 `p:timing` 的自动翻页。
+
+宿主在拆完讲稿（`total_md_split`）之后跑这条，**失败只记 warning，不阻断出稿**。
+上游有三个硬约束，宿主都照做：① 每页都要有音频（缺页上游直接报错）；② 拒绝 on-click
+动效 —— 所以导出带旁白时固定 `--animation-trigger after-previous`；③ 音频只接受
+mp3 / wav / m4a。
+
+后端五个：`edge`（默认，**免 key**，但解释器里要装 `edge-tts`）/ `elevenlabs` /
+`minimax` / `qwen` / `cosyvoice`（后四个各要自己的 key）。`GET /health` 的
+`assets.narration` 会说清当前缺什么。
+
+**默认全关**：图片与旁白都是「按需开启」，取图要外部服务、要花钱、要时间，没明确要求
+就不做。
+
+**第 2 阶段就是上游那条链。** 宿主不再自己复述上游的规矩，而是**跑上游的命令、读上游
+的文件**（`server/core/pm-project.mjs` + `server/core/executor-role.mjs`）：
+
+1. `project_manager.py init <name> --format ppt169` 建**上游真项目**，
+   `scaffold-spec` / `scaffold-lock` 发**版本化骨架**，宿主把骨架填实后写回同名文件，
+   再跑 `project_manager.py validate`。上游的硬要求在这里第一次生效：§IX 每页必须有
+   `Audience move` 与 `Relationships`，且 §IX 的 Slide 编号 = `svg_output/` 的 `NN_`
+   序号 = 锁里的 `Pxx`（丢过页必须整体重排页号，否则终检判空洞）。
+2. 系统提示词 = **上游角色文件原文**：`executor-base.md` + `shared-standards-core.md`
+   + `semantic-svg.md` + `modes/<mode>.md` + `visual-styles/<id>.md`（按锁里的取值加载），
+   有表格 / 图表页再叠 `executor-table.md` / `executor-chart.md`。宿主自己的补充只写
+   这条链特有的几件事（一次出一页、只输出 SVG、数据槽位协议）。
+   ★ 因此 `spec_lock.md` 的 `visual_style` **只能取上游目录里的 id**（`swiss-minimal`
+   / `dark-tech` / …）—— 写自然语言等于没有风格，那个文件根本不会被读到。
+3. 逐页调 `project_manager.py page-context <dir> P07` 切结构化页 brief；**每页生成前
+   重读 `spec_lock.md`**（上游 §2.1），锁的全文附在用户提示里，颜色 / 字体 / 字号
+   角色锚点都从它取。
+4. 模型写出的合同 SVG 落进 `svg_output/`，用项目模式跑逐页检查器
+   （`--stage page --page NN.svg`）；不过就把上游原话回喂重试一次，仍不过剔除该页。
+   锁里要**声明字号阶梯的每一档**：上游终检按「未声明字号第 3 次出现即违规」执行，
+   只声明 body/title 两档会把展示级全数打回。
+5. 原生对象按规划期的 key 注入（`data-pptx-replace-with` + JSON-first 契约：
+   `data-pptx-native-authority="json"`、`ppt-master.semantic-table.v2`）。引擎自画的
+   轴标签 / 单元格字号也对齐阶梯 —— 算出个 84px 会被终检当成「反复出现的未声明字号」
+   把整份稿子的导出关死。
+6. 后处理与导出走上游 Step 7 的三条命令，一条不改：`total_md_split.py` →
+   `finalize_svg.py` → `svg_quality_checker.py --canonical-authoring --stage final`
+   （报告必须落在默认路径 `validation/svg_quality_report.json`，**导出器只认这个文件**）
+   → `svg_to_pptx.py --pptx-structure flat --native-charts-and-tables -t fade -a mixed`。
+   导出闸门没过（或没有 Python）才退回宿主的 `native.compile`，并在 `warnings` 里说明
+   这一份没有经过上游闸门。
 
 数据页的处理是这条路的关键：**模型只决定版面，引擎保证原生性**。模型在版面上留出
 一个约定 id 的数据区（`wizdeck-native-slot`），引擎拿大纲里的数据（第 1 阶段就带
@@ -318,16 +497,65 @@ JSON 载荷），编译后包里真的有 `<a:tbl>` 与图表部件（含可编�
     "style": "mbb-consulting",
     "nativeObjects": [{ "kind": "table", "id": "p02-table", "box": { … } }],
     "inspected": { "slides": 9, "tables": 1, "charts": 1, "formulas": 0, "textBoxes": 26 },
+    "route": { "mode": "ppt-master", "roleFiles": ["executor-base.md", "shared-standards-core.md", "semantic-svg.md"],
+               "validateErrors": [], "gateErrors": [], "declaredSizes": [] },
     "download": "/api/v1/decks/dk_…/pptx"
   }
 }
 ```
 
+`route.mode` 说明这一稿是谁导出的：`ppt-master` = 上游项目 + 上游三条命令；`host` =
+没有 Python / 没有规划产物 / 上游终检没过时的兜底。`validateErrors` 与 `gateErrors`
+非空时界面会说清楚，不会假装还原成功。
+
 `inspected` 是**产物核验**：包里的原生对象自己数一遍（编译过了不等于原生对象落下
 来了）。单页校验不过就把原因回喂重试一次，仍不过就剔除该页并写进 `warnings`，
 不让整批失败。`POST /decks/design/stream` 是同一条链的 SSE 版本，事件有
-`stage / page-start / page-invalid / page-native / page-ok / page-skipped /
-page-error / done / error`。
+`stage / gate-repair / page-start / page-invalid / page-native / page-ok / page-skipped /
+page-error / done / error`；`stage` 的取值与上游步骤对齐：`design / notes / finalize /
+final-gate / export / readback`。
+
+**第 2 阶段是并发画的。** 每页一次模型调用（实测 100~300 秒），各页之间没有依赖，
+所以默认 3 页同时画（`WIZDECK_DESIGN_CONCURRENCY`）。三件事因此与串行版不同：
+
+- **产顺序仍按大纲**。并发下完成顺序不等于页序，合并时按页号来。
+- **跨页一致性靠全篇锚点**，不靠「上一页用了什么」——那条链在并发下不存在了。
+  每页拿到**同一份**语义角色分工与字号阶梯；少数页跑偏会被查出来写进 `warnings`。
+- **熔断只能拦住还没派发的页**。模型调不通时（在途的那几页跑完才算完），派发上限是
+  「并发档位 + 1」页；墙钟并不比串行版更久 —— 那几页是同时跑的。
+
+**丢页时 roster 与产物文件要一起重排。** 上游的终检要求 §IX 的 Slide 编号与
+`svg_output/` 的 `NN_` 序号一一对应。检查器是**先写文件再验**的，所以每页的文件名用的
+是它在**大纲里的原页号**；某页被跳过时那个文件被删了，剩下那些却还带着原编号
+（01、03、04…）。只把 §IX 重排成 01…N 是不够的 —— 上游会判
+「no SVG for Slide 02 / no §IX block for page 05」，导出闸门关死，**整稿掉回宿主编译器**
+（还原度全丢，一页失败拖垮整稿）。所以 `pm-project.mjs` 的 `renumberPages()` 会把落盘的
+SVG 一起重新编号（两步改名，避免撞名）。
+
+**提示词里不许出现「越界的数字」。** 宿主自己写进提示词的示例值，模型会照抄 —— 原先那条
+「标题取正文的 1.8~2.6 倍」就是这种：正文 20px 时它推出来的是 36~52px，而字号阶梯是
+20/30/46/80/220，一个都对不上。模型照这条规则做，写出的中间值必然越界，于是每一页都被
+打回重做一次（一次真实调用 ≈300 秒）。现在只给「哪一档干什么」，模型照抄即可。
+
+### 第 1 阶段要不要让模型先想
+
+`thinking` 有三个取值：`on` / `off` / `auto`（`auto` = 不带这个字段，让端点按自己的
+默认来）。两个阶段各有一个旋钮 —— 配置上是 `WIZDECK_AI_THINKING_OUTLINE` /
+`WIZDECK_AI_THINKING_DESIGN`，请求体里也可以用 `thinking` 单独指定（请求级覆盖配置，
+非法取值回落到配置）。
+
+**两个阶段方向相反，别搞反：**
+
+- **第 1 阶段（规划）默认关。** 实测 9 页大纲思考开 107.9 秒、思考关 35.0 秒（3.1 倍）；
+  在用户自己那个模型（qwen3.8-27b）上是 147.5 秒 vs 37.5 秒（**3.9 倍**）。两版的页型
+  种类、每页节奏、听众变化、页间关系完全一样，输出 token 从 6939 降到 1955。
+  **保险**：快路径先走，**第一轮没过校验就自动升级成「想得深」再问一次** ——
+  难搞的材料不会因为默认关思考而变成死路。显式要 `auto` / `on` 的，两轮都不改。
+- **第 2 阶段（逐页画版面）别关。** 那是照着合同执行，关掉思考后模型自检变弱，
+  版面几何大量越界 —— 实测 3 页里 2 页被打回跳过，整稿编译失败。
+
+端点不认 `enable_thinking` 时（报 400/422），`ai.mjs` 会**自动摘掉这个字段重问一次**，
+模型就按它自己的默认来（该思考的照思考）。只退一次，不会变成无休止的重试。
 
 ### 第 2 阶段（兜底）：`POST /decks/native`
 
@@ -419,13 +647,19 @@ page-error / done / error`。
 | `WIZDECK_AI_API_KEY` | — | 密钥；网页配置保存后也会写到 `data/ai-settings.json` |
 | `WIZDECK_AI_MODEL` | — | 模型名 |
 | `WIZDECK_AI_TIMEOUT_MS` | `300000` | 单次模型调用超时 |
+| `WIZDECK_AI_OUTLINE_TIMEOUT_MS` | `600000` | 第 1 阶段（规划）的预算 —— 它要出一整份计划，推理模型还得先「想」一会儿，比普通调用大得多 |
+| `WIZDECK_AI_THINKING_OUTLINE` | `off` | 第 1 阶段要不要让模型先想：`on` / `off` / `auto`。`off` 是默认（实测快 2.4~3.9 倍，产出结构一致；**第一轮没过校验会自动升级成「想得深」再问一次**）。`auto` 不带这个字段 |
+| `WIZDECK_AI_THINKING_DESIGN` | `auto` | 第 2 阶段要不要让模型先想。**不建议关**：实测关掉之后版面几何大量越界，页会被跳过 |
 | `WIZDECK_AI_WEB_CONFIG` | 开 | 设 `0` 关闭网页配置，只认环境变量 |
+| `WIZDECK_DESIGN_CONCURRENCY` | `3` | 第 2 阶段（逐页写版面）同时画几页；上限 8。再高会让同一个上游端点排队甚至限流（限流会触发传输层重试，反而更慢） |
 | `WIZDECK_PYTHON` | — | 高保真路线用的解释器（要有 `python-pptx`） |
 | `WIZDECK_API_TOKEN` | 空 | 设了就要求 `Authorization: Bearer …`（或 `X-WizDeck-Token`、cookie `wizdeck_token`） |
 | `WIZDECK_CORS_ORIGINS` | 空 | 逗号分隔的白名单；空 = 不发 CORS（同源部署） |
 | `WIZDECK_MAX_JSON_MB` | `96` | JSON 请求体上限 |
 | `WIZDECK_MAX_PPTX_MB` | `256` | `.pptx` 上传上限 |
 | `WIZDECK_MATERIAL_CHARS` | `40000` | 一次能喂进去的材料字数（超了截断并说明） |
+| `IMAGE_BACKEND` | 空 | AI 配图用的图像服务后端（上游的 15 个后端各要自己的 key）；空 = 跳过 AI 配图并降级为无图，**不报错** |
+| `ELEVENLABS_API_KEY` / `MINIMAX_API_KEY` / `QWEN_API_KEY` / `DASHSCOPE_API_KEY` / `COSYVOICE_API_KEY` | 空 | 旁白后端的凭据；默认的 `edge` **免 key**（但解释器里要装 `edge-tts`） |
 | `WIZDECK_QUIET` | 空 | `1` = 不打每请求一行日志（错误日志仍然打） |
 
 模型配置的优先级：
@@ -540,6 +774,8 @@ class SqlDeckStore {
 5. 前端：`VITE_WIZDECK_API=<前缀>/api/v1` 构建一次；`slides/dist-web` 丢给 CDN。
 6. 可选：高保真导出需要 Python + `vendor/ppt-master-main/requirements.txt`；
    不装就只是少了「原生公式」，其余照常。
+7. 可选：AI 配图要配 `IMAGE_BACKEND`（各厂商 key），网络搜图免 key；旁白默认的
+   `edge` 也要在解释器里装 `edge-tts`。这两块**不配也能出稿**（自动降级为无图 / 无旁白）。
 
 **没有必须一起搬走的东西**：`core/` 不知道 Express、不知道前端、不知道你们
 的数据库。

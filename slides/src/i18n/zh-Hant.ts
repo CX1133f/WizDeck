@@ -632,6 +632,8 @@ export const zhHant: Catalog = {
   "Opens the PowerPoint importer on WizDeck in a new tab — it turns a .pptx into a WizDeck deck. Needs an internet connection.": "在新分頁開啟 WizDeck 上的 PowerPoint 匯入工具，將 .pptx 轉換為 WizDeck 簡報。需要網路連線。",
   "Export for PowerPoint…": "匯出為 PowerPoint…",
   "Opens the converter on WizDeck in a new tab — drop this deck’s saved file there to get a .pptx. The deck is not uploaded. Needs an internet connection.": "在新分頁開啟 WizDeck 上的轉換工具，把這份簡報已儲存的檔案拖進去即可得到 .pptx。簡報不會被上傳。需要網路連線。",
+  "Export high-fidelity PowerPoint…": "匯出高保真 PowerPoint…",
+  "Writes a .pptx through ppt-master — native equations, editable tables and charts. Needs Python with python-pptx on the server.": "透過 ppt-master 寫出 .pptx：原生公式、可編輯的表格與圖表。需要伺服器裝有 python-pptx 的 Python。",
   "Reset access? Every copy you’ve sent stops syncing; only copies saved after this can join.": "重設存取權限？已傳送的所有副本將停止同步；只有此後儲存的副本才能加入。",
   "Reset access…": "重設存取權限…",
   "Save a copy…": "儲存副本…",

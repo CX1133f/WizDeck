@@ -50,7 +50,8 @@ export async function startServer(opts = {}) {
   const proc = spawn(process.execPath, [path.join(ROOT, 'server', 'index.mjs'), ...(opts.args || [])], {
     cwd: ROOT,
     env,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    /* pipeStdin：测「服务排空在途请求再退出」那条路时要往 stdin 写一行命令。 */
+    stdio: [opts.pipeStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     windowsHide: true,
   })
 
@@ -92,6 +93,10 @@ export async function startServer(opts = {}) {
     url,
     port,
     dataDir,
+    /** 子进程 pid：要「当场硬杀」时用（测连接被掐断时的表现）。 */
+    pid: proc.pid,
+    /** 往服务发一行命令（'restart\n' = 排空在途请求后退出）。pipeStdin 才有。 */
+    stdin: opts.pipeStdin ? proc.stdin : null,
     logs: () => out,
     stop: async () => {
       if (proc.exitCode === null) {

@@ -16,6 +16,7 @@
      WIZDECK_AI_WEB_CONFIG                0 = 关闭网页模型配置（默认开）
                                           网页保存的值在 dataDir/ai-settings.json
      WIZDECK_PYTHON                       高保真路线要用的解释器
+     WIZDECK_DESIGN_CONCURRENCY           逐页设计的并发页数（默认 3，最大 8）
      WIZDECK_API_TOKEN                    设了它就要求 Bearer 令牌（API 网关/多租户）
      WIZDECK_CORS_ORIGINS                 逗号分隔的允许来源（默认同源，不开发 CORS）
      WIZDECK_MAX_JSON_MB / _PPTX_MB       请求体上限
@@ -84,6 +85,26 @@ export function loadConfig(env = process.env, opts = {}) {
     service: 'wizdeck-server',
     ai: {
       timeoutMs: num(env.WIZDECK_AI_TIMEOUT_MS, 300_000),
+      /* 第 1 阶段（Strategist 规划）的**独立**预算。
+         为什么不能沿用普通调用那份：这一步要出一整份计划 —— 沟通契约、叙事模式、
+         页面 roster、每页的要点与关系 —— 比「一次普通调用」大得多。推理模型
+         （带 thinking 的那类）光是「想」就要三四分钟，整步下来五六分钟很常见。
+         之前这里被压到 180 秒，于是这一步变成掷硬币：有时成、有时失败，
+         而失败时界面上只有一句「超时」，人完全不知道该等还是该换模型。 */
+      outlineTimeoutMs: num(env.WIZDECK_AI_OUTLINE_TIMEOUT_MS, 600_000),
+      /* 「要不要让模型先想」——两个阶段分开，因为取舍不一样（实测，真模型）：
+           第 1 阶段（规划，决定讲什么）：思考开 107.9 秒 / 关 35.0 秒（3.1 倍），
+             两版的页型、节奏、听众变化、页间关系一致 —— 值得关，**默认关**。
+             （用户自己的 qwen3.8-27b 上是 147.5 秒 vs 37.5 秒，3.9 倍。）
+             兜底：第一轮没过校验会自动升级成「想得深」再问一次，难材料不会变死路。
+           第 2 阶段（逐页画版面，照着合同执行）：关掉后模型自检变弱，版面几何
+             大量越界（实测 3 页里 2 页被打回跳过） —— 别关。
+         取值 on / off / auto：
+           auto = 不带这个参数，让模型按它自己的默认来（端点不认也不会挂）；
+           off = 明确关掉思考。
+         ★ 端点不认这个参数时，ai.mjs 会自动摘掉它重问一次（退回该模型的默认）。 */
+      thinkingOutline: String(env.WIZDECK_AI_THINKING_OUTLINE || 'off').toLowerCase(),
+      thinkingDesign: String(env.WIZDECK_AI_THINKING_DESIGN || 'auto').toLowerCase(),
       provider: overrides.aiProvider || null,
       /* 网页配置默认开启；部署方可以用 WIZDECK_AI_WEB_CONFIG=0 关掉，只留环境变量。 */
       webConfig: String(env.WIZDECK_AI_WEB_CONFIG || '') !== '0',
@@ -105,6 +126,13 @@ export function loadConfig(env = process.env, opts = {}) {
     native: {
       python: String(env.WIZDECK_PYTHON || '').trim(),
       timeoutMs: num(env.WIZDECK_PY_TIMEOUT_MS, 240_000),
+    },
+    /* 逐页设计的并发档位（第 2 阶段：模型逐页写合同 SVG）。
+       这一阶段是整条链最慢的地方 —— 每页一次模型调用，实测 100~300 秒；
+       各页之间没有依赖，所以并发是最直接的提速手段。默认 3：再高会让同一个
+       上游端点排队甚至限流（限流会触发重试，反而更慢）。 */
+    design: {
+      concurrency: Math.min(8, Math.max(1, num(env.WIZDECK_DESIGN_CONCURRENCY, 3))),
     },
     /* 测试与宿主可以换掉仓库实现；默认按 dataDir 落文件。 */
     storeFactory: overrides.storeFactory || null,

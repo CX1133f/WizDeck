@@ -15,7 +15,7 @@
 // so "the page only talks to the manifest and the shell" is asserted as the
 // exact list of URLs requested, not inferred.
 
-import { configureApp } from '../../kernel/src/app.ts'
+import { configureApp, appConfig } from '../../kernel/src/app.ts'
 import { fetchVerifiedShell, gateDoc, spliceIntoShell, extractDoc, MIN_SHELL_VERSION } from '../../convert/src/deliver.ts'
 import { pptxToWizDeck, LIMITS, LimitError } from '../../convert/src/api.ts'
 import { preflight } from '../../convert/src/limits.ts'
@@ -133,7 +133,12 @@ ok(out.split(CLOSE).length === SHELL.split(CLOSE).length, 'the script-close coun
 ok(out.split('id="wizdeck-doc"').length === 2, 'exactly one #wizdeck-doc block')
 ok(!/<\/script><b>/.test(out.slice(out.indexOf('id="wizdeck-doc"'))), 'a title containing a close tag cannot break out of the block')
 ok(JSON.stringify(extractDoc(out)) === JSON.stringify(doc), 'the block reads back as exactly the document written')
-ok(/<title>A &amp; B &lt;\/script>&lt;b> — wizdeck\/slides<\/title>/.test(out), 'the <title> is set and escaped')
+/* 标题后面跟的是**产品名**（appName），不是格式标识 `wizdeck/slides`。
+   断言不写死字面量，而是对着 appConfig().appName 比 —— 写死的话下次改产品名
+   这条就会变成「因为名字变了所以红」，而真正要守的是「标题带应用名」这件事。
+   原意不变：<title> 要被设置，标题里的尖括号必须被转义。 */
+const wantTitle = `<title>A &amp; B &lt;/script>&lt;b> — ${appConfig().appName}</title>`
+ok(out.includes(wantTitle), 'the <title> is set, escaped, and carries the app name')
 let twice = ''
 try { spliceIntoShell(SHELL.replace('</head>', '<script type="application/wizdeck+json" id="wizdeck-doc"></' + 'script></head>'), doc) }
 catch (e) { twice = String((e as Error).message) }

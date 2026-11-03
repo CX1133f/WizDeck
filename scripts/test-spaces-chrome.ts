@@ -169,6 +169,10 @@ const EQUIV: Record<string, string | null> = {
   'Import PowerPoint…': 'Import Markdown…',
   // the converter's other direction; spaces has no PowerPoint form to export
   'Export for PowerPoint…': null,
+  // slides' export routes that landed in this menu with the topbar's export
+  // button; spaces' documents have no PDF / single-file form
+  '导出 PDF…': null,
+  '导出单文件 .wizdeck.html…': null,
 }
 const unmapped = slidesSave.filter((l) => !(l in EQUIV))
 ok(slidesSave.length >= 9 && unmapped.length === 0, `every row of slides' Save menu has an entry in the equivalence table (${slidesSave.length} rows; new: ${unmapped.join(', ') || 'none'})`)

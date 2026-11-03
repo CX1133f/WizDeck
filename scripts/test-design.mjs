@@ -1,6 +1,8 @@
 /* design.mjs 的合同校验器单元测试（纯 node，不联网、不花额度）。
    每条断言都对应 vendor 契约的一条硬边界或一次实测到的编译拒绝。 */
 import { validateSvg, extractSvg, contractPrompt, pagePrompt, DEFAULT_SIZE } from '../server/core/design.mjs'
+import { buildContract } from '../server/core/theme.mjs'
+import { THEMES } from '../server/core/build-deck.mjs'
 
 let pass = 0, fail = 0
 const bad = []
@@ -66,6 +68,30 @@ check('★ 提示词写死画布尺寸', sys.includes('1920×1080') && sys.inclu
 check('★ 提示词复述 §4.3 的 1px 阈值', sys.includes('重叠不得超过 1px'))
 check('提示词禁止 @font-face', sys.includes('@font-face'))
 check('提示词带正文下限（2.4% 画高）', sys.includes('2.4%'))
+
+/* ★ 字号这一段**不能自相矛盾**。
+   实测：提示词写着「标题取正文的 1.8~2.6 倍」，正文 20px 时这一条推出来的
+   是 36~52px，而阶梯只有 20/30/46/80/220 —— 一个都对不上。模型照着倍数做，
+   写出的中间值必然越界，于是每一页都被打回重做一次（一次真实调用 ≈300 秒）。
+   所以：只给「哪一档干什么」，不许让模型自己算倍数；提示词里出现的每一个
+   字号都必须在阶梯里（模型会把提示词里的数字当可用值照抄）。 */
+const contract720 = buildContract({ theme: THEMES.brand, outline: [{ title: '封面' }], height: 720 })
+const sysC = contractPrompt({ width: 1280, height: 720 }, contract720, null)
+check('★ 提示词不要求模型自己算字号倍数', !/\d+(?:\.\d+)?\s*[~～-]\s*\d+(?:\.\d+)?\s*倍/.test(sysC),
+  (sysC.match(/.*\d+(?:\.\d+)?\s*[~～-]\s*\d+(?:\.\d+)?\s*倍.*/) || [''])[0])
+check('★ 提示词明说「不要自己算倍数」', sysC.includes('不要自己算倍数'))
+/* 阶梯那一行：每档「字号=用途」。用途不能空，顺序要跟阶梯一致。 */
+const ladderLine = sysC.split('\n').find((l) => /字号阶梯/.test(l)) || ''
+const ladderPairs = [...ladderLine.matchAll(/(\d+)px=([^/]+)/g)]
+  .map((m) => ({ px: Number(m[1]), use: m[2].trim() }))
+check('★ 每一档都写明了用途',
+  ladderPairs.length === contract720.sizes.length
+  && ladderPairs.every((p) => p.use.length > 0)
+  && ladderPairs.every((p, i) => p.px === contract720.sizes[i]),
+  ladderLine)
+check('★ 字号段里出现的每个字号都在阶梯里',
+  ladderPairs.length > 0 && ladderPairs.every((p) => contract720.sizes.includes(p.px)),
+  `${ladderPairs.map((p) => p.px).join('/')} vs 阶梯 ${contract720.sizes.join('/')}`)
 const user = pagePrompt({ topic: '分数', outline: [{ title: '封面' }, { title: '概念', bullets: ['单位1'] }], index: 1, size: DEFAULT_SIZE })
 check('★ 每页提示带页序并标出当前页', user.includes('▶') && user.includes('第 2 页'))
 check('页提示带要点', user.includes('单位1'))
@@ -120,6 +146,26 @@ if (convert.ok) {
     check('产出的 .pptx 非空', out.bytes.length > 5000, String(out.bytes.length))
     check('用量被累计', out.usage.completionTokens === 20, JSON.stringify(out.usage))
   }
+}
+
+/* ── 引擎自画的原生对象：列宽与表头对比度 ───────────────────────────── */
+console.log('\n[8] 原生表格的列宽与表头配色')
+{
+  const { tableColumnWidths, headerTextColor } = await import('../server/core/native-objects.mjs')
+  const columns = ['几的口诀', '口诀内容', '句数', '得数规律与记忆抓手']
+  const rows = [
+    ['1的口诀', '一一得一', '1句', '几乘1还得几，最轻松的一行'],
+    ['6的口诀', '一六得六、二六十二、三六十八、四六二十四', '6句', '得数依次多6，本单元最高峰'],
+  ]
+  const w = tableColumnWidths({ columns, rows, boxW: 1152 })
+  check('列宽总宽精确等于框宽', w.reduce((a, b) => a + b, 0) === 1152, JSON.stringify(w))
+  check('没有任何一列被挤成下限', Math.min(...w) > 24, JSON.stringify(w))
+  check('内容长的列拿到更多宽度', w[1] > w[2] && w[3] > w[2], JSON.stringify(w))
+  const narrow = tableColumnWidths({ columns, rows, boxW: 60 })
+  check('框窄到放不下最小列宽时仍等于框宽', narrow.reduce((a, b) => a + b, 0) === 60, JSON.stringify(narrow))
+  check('深底表头翻成浅字（实测 #16273E + #1E293B 看不见）',
+    headerTextColor('#16273E', '#1E293B') === '#FFFFFF', headerTextColor('#16273E', '#1E293B'))
+  check('浅底表头保留契约给的字色', headerTextColor('#EEF2F7', '#1E293B') === '#1E293B')
 }
 
 console.log('\n通过 ' + pass + '  失败 ' + fail)

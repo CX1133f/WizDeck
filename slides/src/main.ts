@@ -68,7 +68,11 @@ import { onlineTransport, startSharing, stopSharing, disconnectOnline, joinFromD
 // a host application must never pull a shell out from under that host.
 configureApp({
   appId: 'wizdeck-slides',
-  appName: 'wizdeck/slides',
+  /* 人看的名字：窗口标题的后缀、保存对话框里的类型名、导出文件的中性名字。
+     注意它**不是**格式标识 —— 格式是 `wizdeck/slides`，更新签名的 appId 是
+     `wizdeck-slides`，两者都不能跟着改（改了会断更新通道、也不兼容旧文件）。
+     改的只是「产品叫什么」。 */
+  appName: 'WizDeck Studio',
   manifestUrl: ENDPOINTS.manifestUrl,
 })
 
@@ -342,7 +346,7 @@ document.title = deckWindowTitle(doc.title)
 if (doc.fonts?.length) injectFonts(doc)
 
 const store = new Store(doc)
-const editor = new Editor(document.getElementById('app')!, store, { showStart: docIsFresh })
+const editor = new Editor(document.getElementById('app')!, store)
 
 // A returning visitor who saved from this origin before is told so, rather
 // than handed a silent blank starter that reads as lost work. No-ops off the

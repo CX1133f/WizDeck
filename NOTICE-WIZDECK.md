@@ -38,9 +38,30 @@ Carried in: `vendor/ppt-master-main/`
 
 Upstream project: <https://github.com/hugohe3/ppt-master>
 
-**Unmodified.** It is the high-fidelity compiler behind the server's
-`/api/v1/exports/pptx-native` and `/api/v1/imports/pptx-svg` endpoints
-(formerly the bridge's `/compile-svg` and `/decompile-pptx`).
+**Unmodified** (v6.8.0, upstream tag `v6.8.0` / `5e8856b`).
+
+It is not just the compiler behind two endpoints: the server now drives
+**upstream's own commands and reads upstream's own files** across the whole
+generation chain.
+
+| Host code | Upstream it drives or reads |
+|---|---|
+| `server/core/pm-project.mjs` | `project_manager.py init / scaffold-spec / scaffold-lock / validate / page-context`, `svg_quality_checker.py --stage page / --stage final`, `total_md_split.py`, `finalize_svg.py`, `icon_sync.py`, `svg_to_pptx.py`, `image_gen.py --manifest`, `image_search.py`, `notes_to_audio.py` |
+| `server/core/executor-role.mjs` | `references/executor-base.md`, `shared-standards-core.md`, `semantic-svg.md`, `modes/<mode>.md`, `visual-styles/<id>.md`, `executor-table.md`, `executor-chart.md` — read verbatim into the per-page prompt |
+| `server/core/styles.mjs` | `templates/styles/*/templates/design_spec.md` + `styles_index.json` (14 style workspaces) |
+| `server/core/brands.mjs` | `templates/brands/*/templates/design_spec.md` + `brands_index.json` (21 brand workspaces) |
+| `server/core/images.mjs` | `design_spec.md §VIII` / `spec_lock.md §images` syntax, `image_prompts.json` manifest, `image_sources.json` attribution |
+| `server/core/narration.mjs` | `notes_to_audio.py` contract, `ppt-master.narration.v1` manifest, `--recorded-narration` export |
+| `server/core/spec-schema.mjs` | `templates/schemas/design_spec.schema.json`, `spec_lock.schema.json` |
+| `server/core/icon-catalog.mjs` | `templates/icons/*` |
+| `server/py/compile_svg.py`, `server/py/decompile_pptx.py` | `svg_to_pptx.pptx_package.builder`, `pptx_to_svg` |
+
+What the host adds on top is the **orchestration**: it turns upstream's
+"agent runs the Skill" flow into a service pipeline (material → plan →
+per-page contract SVG → upstream compile → editable document), keeps the
+authoritative content in the human-editable outline, and owns the visual
+anchors (palette, type scale, brand identity) that upstream expects a
+Strategist to have already decided.
 
 ## WizDeck's own work
 
@@ -61,6 +82,9 @@ Everything listed in the table above, plus:
   demote a table/chart/stats page that cannot carry its content.
 * `server/core/summarize.mjs` + `server/core/pipeline.mjs` — the two-stage
   generation (material → summary + editable outline → deck). New in 1.1.
+  *(1.2.1: the host's own "summary + ten-page outline" stage was retired — the
+  first stage is now ppt-master's Strategist, and `pipeline.outline()` was
+  removed with it. `summarize.mjs` stays for the table/chart parsers.)*
 * `server/core/ai.mjs` — the OpenAI-compatible client, the endpoint allow-list
   (https, plus loopback http), error classification, and key scrubbing, moved
   from the bridge and given an injectable-provider seam so a host can supply its
@@ -76,8 +100,8 @@ Everything listed in the table above, plus:
 * `slides/src/serverdoc.ts` — which server deck this document is, and the
   debounced write-back. Kept OUT of the document: a deck id inside a
   `.wizdeck.html` would be a lie as soon as the file is copied elsewhere.
-* `slides/src/genwizard.ts` — the two-stage generation UI shared by the start
-  screen and the editor dialog.
+* `slides/src/editor/aicreate.ts` — the AI-creation panel (material → outline →
+  deck) that lives in the workbench's left rail.
 * `scripts/lib/server.mjs` · `scripts/lib/fake-ai.mjs` · `scripts/lib/cdp.mjs` —
   the rigs' lifecycle: start a real server on an ephemeral port with a temp data
   directory, start a fake model upstream, drive headless Chrome over CDP. Each

@@ -359,7 +359,7 @@ export class SlideCanvas {
       if (ev.target instanceof Element && ev.target.closest('.moveable-control-box')) return
       const r = this.scaleHost.getBoundingClientRect()
       if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) return
-      if (ev.target instanceof Element && ev.target.closest('.ed-sidebar, .ed-props, .ed-topbar')) return
+      if (ev.target instanceof Element && ev.target.closest('.ed-thumbs, .ed-props, .ed-topbar')) return
       ev.preventDefault()
       ev.stopPropagation()
       this.deepSelect((ev.clientX - r.left) / this.scale, (ev.clientY - r.top) / this.scale)
@@ -1294,7 +1294,7 @@ export class SlideCanvas {
     this.selecto.on('dragStart', (e) => {
       const target = e.inputEvent.target as HTMLElement
       // floating controls over the canvas are not marquee territory
-      if (target.closest('.ed-present-fabs, .ed-zoombar, .ed-panel-toggle, .ed-resizer')) {
+      if (target.closest('.ed-zoombar, .ed-panel-toggle, .ed-resizer')) {
         e.stop()
         return
       }

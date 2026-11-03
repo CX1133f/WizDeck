@@ -128,6 +128,21 @@ export function createNative(config) {
 
       const title = safeBase(input.title, 'wizdeck-native')
       const outFile = path.join(dir, `${title}.pptx`)
+      /* 图片：上游的引用写法是 `../images/x.png`（基准是 SVG 自己的目录，
+         vendor scripts/resource_paths.py:266），所以兜底编译目录要摆成
+         同样的形状：<dir>/svgs/*.svg + <dir>/images/*，并把 resource_root
+         指到 <dir>（否则引用会被判成「越出项目根」）。 */
+      const images = Array.isArray(input.images) ? input.images : []
+      if (images.length) {
+        const imgDir = path.join(dir, 'images')
+        await fs.promises.mkdir(imgDir, { recursive: true })
+        for (const img of images) {
+          if (!img || !img.path || !img.filename) continue
+          try {
+            await fs.promises.copyFile(img.path, path.join(imgDir, img.filename))
+          } catch { /* 缺图就让编译器自己报错，不在这里造一个空文件 */ }
+        }
+      }
       const args = [
         COMPILE_PY,
         '--input', svgDir,
@@ -136,6 +151,7 @@ export function createNative(config) {
         '--height', String(Number(input.height) || 1080),
         '--transition', String(input.transition || 'none'),
       ]
+      if (images.length) args.push('--resource-root', dir)
       if (input.nativeObjects !== false) args.push('--native-objects')
 
       const notesMap = {}

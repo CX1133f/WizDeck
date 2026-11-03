@@ -98,3 +98,32 @@ export const OUTLINE_KINDS = Object.keys(KIND_LABEL)
 export function kindLabel(kind: string): string {
   return KIND_LABEL[kind] ? t(KIND_LABEL[kind]) : kind
 }
+
+/**
+ * 页型图标：一页的「骨架」画成一个 16×16 的线稿。
+ *
+ * 为什么用线稿而不是真实页面的缩略图：大纲这一步**还没有页面** —— 页面是第 2
+ * 阶段才写出来的（模型逐页画版面，再编译成原生 PPT）。所以这里画的是这一页
+ * **打算长成什么样**的骨架：几根条、几个格子。它跟页型一一对应，看一眼就知道
+ * 「这一页是张表」还是「这一页是三卡」，而不假装有一张还不存在的渲染图。
+ */
+const KIND_SVG = (body: string) =>
+  `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`
+
+export const KIND_ICON: Record<string, string> = {
+  cover: KIND_SVG('<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M5 6.5h6M5 9h4"/>'),
+  section: KIND_SVG('<path d="M3.5 4.5h9M3.5 8h9M3.5 11.5h5"/>'),
+  bullets: KIND_SVG('<circle cx="3.5" cy="5" r="1"/><circle cx="3.5" cy="8" r="1"/><circle cx="3.5" cy="11" r="1"/><path d="M6.5 5h7M6.5 8h7M6.5 11h5"/>'),
+  'two-col': KIND_SVG('<rect x="2" y="3" width="5" height="10" rx="1"/><rect x="9" y="3" width="5" height="10" rx="1"/>'),
+  cards: KIND_SVG('<rect x="1.5" y="4" width="4" height="8" rx="1"/><rect x="6" y="4" width="4" height="8" rx="1"/><rect x="10.5" y="4" width="4" height="8" rx="1"/>'),
+  stats: KIND_SVG('<path d="M3 12.5h10"/><path d="M4.5 10.5V7M8 10.5V3.5M11.5 10.5V8.5"/>'),
+  table: KIND_SVG('<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 6.5h12M6 6.5V13M10 6.5V13"/>'),
+  chart: KIND_SVG('<path d="M2.5 13.5h11"/><rect x="4" y="8" width="2.6" height="4"/><rect x="8" y="5" width="2.6" height="7"/><rect x="11.6" y="9.5" width="2" height="2.5"/>'),
+  quote: KIND_SVG('<path d="M3 10.5c0-3 1.5-5 4-5.5M8 10.5c0-3 1.5-5 4-5.5"/><path d="M3 10.5h4M8 10.5h4"/>'),
+  closing: KIND_SVG('<path d="M2.5 12.5V6c3 2 8 2 11 0v6.5"/><path d="M13.5 3v3"/>'),
+}
+
+/** 某个页型的图标；没登记的页型给一个中性的方块。 */
+export function kindIcon(kind: string): string {
+  return KIND_ICON[kind] || KIND_SVG('<rect x="2.5" y="3.5" width="11" height="9" rx="1.5"/>')
+}

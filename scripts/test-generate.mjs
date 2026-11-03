@@ -21,8 +21,11 @@
 
    用法：node scripts/test-generate.mjs
    ========================================================================== */
-import { startServer, api } from './lib/server.mjs'
+import { startServer, api, ROOT } from './lib/server.mjs'
 import { startFakeAi } from './lib/fake-ai.mjs'
+import { loadConfig } from '../server/config.mjs'
+import fs from 'node:fs'
+import path from 'node:path'
 
 const SECRET = 'sk-test-SECRET-do-not-echo-1234'
 const MODEL = 'mock-model'
@@ -355,6 +358,123 @@ try {
   const bgen = await api(bare.url, '/outlines', { method: 'POST', body: { topic: 'x' } })
   check('未配模型：生成 → 503 + ai-missing', bgen.status === 503 && bgen.json.error === 'ai-missing', `${bgen.status} ${bgen.json.error}`)
   check('未配模型：措辞告诉人怎么配', /WIZDECK_AI_/.test(bgen.json.detail || ''), bgen.json.detail)
+
+  /* ── 5b. 第 1 阶段的时间预算 ─────────────────────────────────────────── */
+  /* 真实事故：第 1 阶段（规划）原来的预算是 180 秒，而推理模型光是「想」就三四
+     分钟 —— 于是「生成大纲」变成掷硬币：实测 5 页 127 秒能成，9 页就正好卡在
+     180 秒上报 504。人看到的只是一句「超时」，完全不知道该等还是该换模型。
+     这一节钉住两件事：默认预算要够大；这个预算真的接在请求上（能调小、能调大）。 */
+  console.log('\n— 第 1 阶段的时间预算 —')
+  const cfg = loadConfig({}, { root: ROOT })
+  check('第 1 阶段默认给 ≥ 10 分钟', cfg.ai.outlineTimeoutMs >= 600_000, `${cfg.ai.outlineTimeoutMs}ms`)
+  const cfgShort = loadConfig({ WIZDECK_AI_OUTLINE_TIMEOUT_MS: '1500' }, { root: ROOT })
+  check('这个预算可以用环境变量调小', cfgShort.ai.outlineTimeoutMs === 1500, `${cfgShort.ai.outlineTimeoutMs}ms`)
+  /* 真接在请求上：把预算调到 1.5 秒，上游磨蹭 5 秒 → 504 + 说清是模型慢。 */
+  const slowAi = await startFakeAi({ delayMs: 5000 })
+  const slowSrv = await startServer({ env: {
+    WIZDECK_AI_BASE_URL: slowAi.url, WIZDECK_AI_API_KEY: SECRET, WIZDECK_AI_MODEL: MODEL,
+    WIZDECK_AI_OUTLINE_TIMEOUT_MS: '1500',
+  } })
+  cleanups.push(() => slowAi.stop(), () => slowSrv.stop())
+  const slowRes = await api(slowSrv.url, '/outlines', { method: 'POST', body: { topic: '慢一点', pages: 3 } })
+  check('预算调到 1.5 秒、上游磨蹭 5 秒 → 504', slowRes.status === 504, `${slowRes.status} ${slowRes.json.error}`)
+  check('说清是「模型太慢」，不是网络断了',
+    /太慢|没有响应/.test(slowRes.json.detail || '') && !/网络层失败/.test(slowRes.json.detail || ''),
+    slowRes.json.detail)
+  /* 前端的等待要比服务端长：这样超时是**服务端**说出来的（它讲得清），
+     而不是浏览器先掐掉、用户只看到一句「没有在预期时间内返回」。 */
+  const apiSrc = fs.readFileSync(path.join(ROOT, 'slides', 'src', 'api.ts'), 'utf8')
+  const clientOutline = Number((apiSrc.match(/outline:\s*([0-9_]+)/) || [])[1]?.replace(/_/g, '') || 0)
+  check('前端的等待比服务端长（超时由服务端先说）',
+    clientOutline > cfg.ai.outlineTimeoutMs, `前端 ${clientOutline}ms vs 服务端 ${cfg.ai.outlineTimeoutMs}ms`)
+
+  /* ── 5c. 第 1 阶段的流式端点 ─────────────────────────────────────────── */
+  /* 规划这一步要好几分钟，界面上不能只剩一个不动的按钮。所以第 1 阶段也有一条
+     流式路：服务端边规划边把进度推出来。要钉住三件事：
+       ① 流式与非流式**给出的是同一份大纲**（共用同一段逻辑，结果必须一致）；
+       ② 进度事件带着「已收到多少字」和「想了多少字」；
+       ③ 出错时错误是**流里的一条 error 事件**，不是一个裸的 HTTP 错误 ——
+          否则界面什么也显示不出来，用户只看到「请求失败」。 */
+  console.log('\n— 第 1 阶段的流式端点 —')
+  const readSse = async (base, pathname, body) => {
+    const res = await fetch(`${base}/api/v1${pathname}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    const events = []
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      let cut = buf.indexOf('\n\n')
+      while (cut >= 0) {
+        const chunk = buf.slice(0, cut)
+        buf = buf.slice(cut + 2)
+        const line = chunk.split('\n').find((l) => l.startsWith('data: '))
+        if (line) { try { events.push(JSON.parse(line.slice(6))) } catch { /* 不是 JSON 就当噪声 */ } }
+        cut = buf.indexOf('\n\n')
+      }
+    }
+    return { status: res.status, contentType: res.headers.get('content-type') || '', events }
+  }
+  const streamAi = await startFakeAi({
+    stream: true,
+    /* 推理模型会先「想」再写正文：这一段思考内容要走 reasoning_content 帧。 */
+    reasoning: '先想清楚受众是谁、要讲几页、节奏怎么排。'.repeat(4),
+    /* 分片之间留一点间隔，好让「一帧一帧来」真的分得开 —— 进度事件才量得到。 */
+    streamPieceDelayMs: 400,
+  })
+  const streamSrv = await startServer({
+    env: { WIZDECK_AI_BASE_URL: streamAi.url, WIZDECK_AI_API_KEY: SECRET, WIZDECK_AI_MODEL: MODEL },
+  })
+  cleanups.push(() => streamAi.stop(), () => streamSrv.stop())
+  const streamBody = { material: { text: MATERIAL }, pages: 9, audience: '管理层', tone: 'formal', language: 'zh-Hans' }
+  const sse = await readSse(streamSrv.url, '/outlines/stream', streamBody)
+  check('流式端点返回 200 + text/event-stream',
+    sse.status === 200 && /text\/event-stream/.test(sse.contentType), `${sse.status} ${sse.contentType}`)
+  const sseTypes = sse.events.map((e) => e.type)
+  check('第一条事件是 stage（先说「开始规划」）', sseTypes[0] === 'stage' && sse.events[0].stage === 'plan', sseTypes.join(','))
+  check('最后一条事件是 done', sseTypes[sseTypes.length - 1] === 'done', sseTypes.join(','))
+  check('中间有 progress 事件', sseTypes.includes('progress'), sseTypes.join(','))
+  const progEvents = sse.events.filter((e) => e.type === 'progress')
+  check('进度带「已收到多少字」与「想了多少字」',
+    progEvents.length > 0 && typeof progEvents[0].chars === 'number' && typeof progEvents[0].reasoningChars === 'number',
+    JSON.stringify(progEvents[0]))
+  check('推理模型的「思考」字数被算进进度（不是一直 0）',
+    progEvents.some((e) => (e.reasoningChars || 0) > 0), JSON.stringify(progEvents.map((e) => e.reasoningChars)))
+  const sseDone = sse.events.find((e) => e.type === 'done') || {}
+  check('done 里带着可编辑的大纲', Array.isArray(sseDone.outline) && sseDone.outline.length >= 5, String((sseDone.outline || []).length))
+  /* 关键的一致性断言：两条路共用同一段逻辑，给出的必须是同一份大纲。 */
+  const plainSame = await api(streamSrv.url, '/outlines', { method: 'POST', body: streamBody })
+  check('流式与非流式给出的是同一份大纲（页数一致）',
+    plainSame.status === 200 && (plainSame.json.outline || []).length === (sseDone.outline || []).length,
+    `非流式 ${(plainSame.json.outline || []).length} vs 流式 ${(sseDone.outline || []).length}`)
+  check('流式与非流式给出的是同一份大纲（标题一致）',
+    plainSame.json.title === sseDone.title, `${plainSame.json.title} vs ${sseDone.title}`)
+  /* 出错时：错误必须是流里的一条 error 事件，而不是裸 HTTP 错误。 */
+  const errAi = await startFakeAi({ mode: 'quota' })
+  const errSrv = await startServer({
+    env: { WIZDECK_AI_BASE_URL: errAi.url, WIZDECK_AI_API_KEY: SECRET, WIZDECK_AI_MODEL: MODEL },
+  })
+  cleanups.push(() => errAi.stop(), () => errSrv.stop())
+  const errSse = await readSse(errSrv.url, '/outlines/stream', { topic: '出错的面', pages: 3 })
+  const errEvent = errSse.events.find((e) => e.type === 'error')
+  check('上游出错 → 流里有一条 error 事件（不是裸 HTTP 错误）',
+    !!errEvent && errSse.status === 200, `status ${errSse.status} types ${errSse.events.map((e) => e.type).join(',')}`)
+  check('error 事件带错误码与说人话的 detail',
+    !!errEvent && !!errEvent.error && /额度/.test(errEvent.detail || ''), JSON.stringify(errEvent))
+  check('error 事件里不含密钥', !JSON.stringify(errEvent).includes(SECRET))
+  /* 前端确实走的是流式客户端（源码断言）：面板必须调 generateOutlineStream，
+     而不是还在调那个要等好几分钟才有回应的 generateOutline。 */
+  const panelSrc = fs.readFileSync(path.join(ROOT, 'slides', 'src', 'editor', 'aicreate.ts'), 'utf8')
+  check('面板走的是流式客户端（generateOutlineStream）',
+    /generateOutlineStream\(/.test(panelSrc) && !/api\.generateOutline\(|[^a-zA-Z]generateOutline\(/.test(panelSrc))
+  check('面板把进度显示出来（已收到多少字 / 在思考）',
+    /reasoningChars/.test(panelSrc) && /已收到/.test(panelSrc))
 
   /* ── 6. 网页模型配置 ──────────────────────────────────────────────── */
   console.log('\n— 网页模型配置 —')

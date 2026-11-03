@@ -27,6 +27,7 @@ import { createStatic } from './http/static.mjs'
 import { createAiSettings } from './core/ai-settings.mjs'
 import { createPipeline } from './core/pipeline.mjs'
 import { createNative } from './core/native.mjs'
+import { materialBodyLimit } from './core/material-extract.mjs'
 import { cleanupConvertBundle, loadConvert } from './core/pptx.mjs'
 import { FileDeckStore } from './core/store.mjs'
 import { registerGenerateRoutes } from './api/generate.mjs'
@@ -43,6 +44,13 @@ const BINARY_ROUTES = new Set([`${API_PREFIX}/imports/pptx`, `${API_PREFIX}/impo
 
 /** 每个路由组的请求体上限：不该让 /outlines 也能收 96 MB。 */
 function bodyLimitFor(pathname, limits) {
+  /* 材料路由：文件走 base64（体积膨胀约 1/3），所以这条路由要一条**比通用
+     JSON 额度更宽**的路 —— 地板 48 MB（PDF / PPTX 常见的大小），jsonBytes 更
+     大时按 jsonBytes 走。上限写在 core/material-extract.mjs 里，路由层算文件
+     上限时用的是同一个数，两边不会打架。 */
+  if (pathname.startsWith(`${API_PREFIX}/materials/extract`)) {
+    return materialBodyLimit(limits)
+  }
   if (pathname.startsWith(`${API_PREFIX}/outlines`) || pathname.startsWith(`${API_PREFIX}/decks`)) {
     return Math.min(limits.jsonBytes, 16 * 1024 * 1024)
   }
@@ -98,7 +106,10 @@ export async function createApp(options = {}) {
 
   const pipeline = createPipeline({
     ai: { resolve: () => aiSettings.resolve() },
-    timeouts: { outline: Math.min(config.ai.timeoutMs, 180_000), deck: config.ai.timeoutMs },
+    /* 第 1 阶段有自己的预算（见 config.ai.outlineTimeoutMs 的注释）：这一份计划
+       本来就大，推理模型还要先「想」一会儿。**不要**再往回压到 180 秒 ——
+       那会让「生成大纲」变成掷硬币。 */
+    timeouts: { outline: config.ai.outlineTimeoutMs, deck: config.ai.timeoutMs },
   })
 
   const native = createNative({

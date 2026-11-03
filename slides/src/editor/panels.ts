@@ -25,7 +25,7 @@ import { stepOf } from '../steps'
 import { ICONS } from '../icons'
 import { LayersUI } from './layers'
 import { t } from '../i18n'
-import { lsJson, lsSet } from '../../../kernel/src/storage.ts'
+import { lsGet, lsJson, lsSet } from '../../../kernel/src/storage.ts'
 
 // Hover help for panel rows, keyed by the RAW English label (translated at
 // render). A missing entry means no tooltip — better silence than an echo.
@@ -146,6 +146,18 @@ export class PropsPanel {
    *  which knows whether a text box is open and where its caret is. */
   onListIndent: ((dir: 1 | -1) => void) | null = null
 
+  /** 三个标签页：属性（这一页/这个元素）· 图层（这一页上有什么）· 主题（整份稿子的配色）。
+   *
+   * 为什么要拆成三个标签，而不是一长条折叠面板：
+   *   折叠面板把三件事排成一条很长的竖列，要改一个字的颜色得先滚过图层、
+   *   再滚过主题。而这三件事的**工作对象不同**：属性是「你选中的东西」，
+   *   图层是「这一页上的东西」，主题是「整份稿子的东西」。对象不同，入口就
+   *   该分开 —— 标签页把「我现在改的是哪一层」说清楚。 */
+  private tab: 'props' | 'layers' | 'theme' = 'props'
+  private tabsEl!: HTMLElement
+  /** 滚动的内容区（标签栏在上面） */
+  private body!: HTMLElement
+
   constructor(
     private host: HTMLElement,
     private store: Store,
@@ -158,10 +170,52 @@ export class PropsPanel {
     store.on('doc', () => this.rebuild())
     this.host.addEventListener('focusout', () => {
       setTimeout(() => {
-        if (this.stale && !this.host.matches(':focus-within')) this.rebuild()
+        if (this.stale && !this.body.matches(':focus-within')) this.rebuild()
       }, 0)
     })
+    this.buildTabs()
     this.rebuild()
+  }
+
+  /** 标签栏：三个标签 + 记住上次停在哪一个。 */
+  private buildTabs() {
+    this.tabsEl = document.createElement('div')
+    this.tabsEl.className = 'ed-props-tabs'
+    this.tabsEl.setAttribute('role', 'tablist')
+    const mk = (id: 'props' | 'layers' | 'theme', label: string) => {
+      const b = document.createElement('button')
+      b.type = 'button'
+      b.className = 'ed-props-tab'
+      b.dataset.tab = id
+      b.setAttribute('role', 'tab')
+      b.textContent = t(label)
+      b.addEventListener('click', () => {
+        if (this.tab === id) return
+        this.tab = id
+        lsSet('wizdeck-props-tab', id)
+        this.paintTabs()
+        this.rebuild(true)
+      })
+      this.tabsEl.appendChild(b)
+      return b
+    }
+    mk('props', '属性')
+    mk('layers', '图层')
+    mk('theme', '主题')
+    this.body = document.createElement('div')
+    this.body.className = 'ed-props-body'
+    this.host.append(this.tabsEl, this.body)
+    const saved = lsGet('wizdeck-props-tab')
+    if (saved === 'layers' || saved === 'theme') this.tab = saved
+    this.paintTabs()
+  }
+
+  private paintTabs() {
+    for (const b of this.tabsEl.querySelectorAll<HTMLElement>('.ed-props-tab')) {
+      const on = b.dataset.tab === this.tab
+      b.classList.toggle('is-on', on)
+      b.setAttribute('aria-selected', on ? 'true' : 'false')
+    }
   }
 
   private stale = false
@@ -175,7 +229,7 @@ export class PropsPanel {
    */
   private isActiveEditFocus(): boolean {
     const a = document.activeElement as HTMLElement | null
-    if (!a || !this.host.contains(a)) return false
+    if (!a || !this.body.contains(a)) return false
     if (a.tagName === 'TEXTAREA' || a.isContentEditable) return true
     if (a.tagName === 'INPUT') {
       const t = (a as HTMLInputElement).type
@@ -216,20 +270,24 @@ export class PropsPanel {
     // control near the bottom does not throw the panel back to the top on
     // every change. A selection or slide switch (force) starts the new
     // inspector at the top, which is where a different subject belongs.
-    const scrollTop = force ? 0 : this.host.scrollTop
+    const scrollTop = force ? 0 : this.body.scrollTop
     this.layers.detach()
-    this.host.innerHTML = ''
+    this.body.innerHTML = ''
     const els = this.store.selectedElements
-    // Layers (editor/layers.ts): FIRST, whatever is selected — one home. It
-    // used to sit first on the Slide panel and last on an element's, so every
-    // canvas click hopped it from top to bottom (see layerrows.ts's header).
-    this.layers.mount(this.host)
-    if (els.length === 0) this.buildSlidePanel()
-    else if (els.length === 1) this.buildElementPanel(els[0])
-    else this.buildMultiPanel(els)
+    if (this.tab === 'layers') {
+      // 图层：这一页上有什么，从上到下。拖动排序、点选都发生在这里。
+      this.layers.mount(this.body)
+    } else if (this.tab === 'theme') {
+      // 主题：整份稿子的配色与字体 —— 改一次，所有用到的元素跟着走。
+      this.buildThemeProps()
+    } else {
+      if (els.length === 0) this.buildSlidePanel()
+      else if (els.length === 1) this.buildElementPanel(els[0])
+      else this.buildMultiPanel(els)
+    }
     this.applyAccordion()
     this.layers.restoreScroll()
-    this.host.scrollTop = scrollTop
+    this.body.scrollTop = scrollTop
   }
 
   /** Collapsed by default until the user opens them (persisted per title). */
@@ -254,7 +312,7 @@ export class PropsPanel {
   private applyAccordion() {
     let openState: Record<string, boolean> = {}
     openState = lsJson<Record<string, boolean>>('wizdeck-panel-open', {})
-    const headers = [...this.host.querySelectorAll<HTMLElement>('.ed-section')]
+    const headers = [...this.body.querySelectorAll<HTMLElement>('.ed-section')]
     for (const h of headers) {
       const key = h.textContent ?? ''
       const body = document.createElement('div')
@@ -363,14 +421,14 @@ export class PropsPanel {
         const hint = document.createElement('p')
         hint.className = 'ed-hint'
         hint.textContent = t('Stays in the show but takes no page number — the page field continues the previous slide’s. For a reveal built as several morph steps, or a card that should not count.')
-        this.host.appendChild(hint)
+        this.body.appendChild(hint)
       }
     }
     if (slide.transition === 'morph') {
       const hint = document.createElement('p')
       hint.className = 'ed-hint'
       hint.innerHTML = t('<b>Morph</b> animates elements that appear on both this slide and the previous one (copy a slide, then move things around).')
-      this.host.appendChild(hint)
+      this.body.appendChild(hint)
     }
 
     // Deck-wide slideshow chrome, in its own section: these are not properties
@@ -412,7 +470,6 @@ export class PropsPanel {
 
 
     // interactivity: naming, state-of, hover focus
-    this.buildThemeProps()
     this.section(t('Interactivity'))
     const name = document.createElement('input')
     name.type = 'text'
@@ -449,7 +506,7 @@ export class PropsPanel {
       sync.innerHTML = `${ICONS.sync}<span>${t('Sync from parent slide')}</span>`
       sync.title = t('Pull elements added to the parent into this state and adopt its ordering — your changes to shared elements are kept')
       sync.addEventListener('click', () => this.syncStateFromParent())
-      this.host.appendChild(sync)
+      this.body.appendChild(sync)
     }
 
     this.row('Hover', this.select(
@@ -481,7 +538,7 @@ export class PropsPanel {
         const revealHint = document.createElement('p')
         revealHint.className = 'ed-hint'
         revealHint.innerHTML = t('While presenting, hovering an element whose <b>group</b> matches a set name shows that set. Use Preview to edit each set.')
-        this.host.appendChild(revealHint)
+        this.body.appendChild(revealHint)
       }
     }
 
@@ -492,7 +549,7 @@ export class PropsPanel {
     applyLy.title = t('Re-arrange this slide onto a layout — content moves by matching id, then role; extra elements are kept')
     applyLy.addEventListener('click', () =>
       document.dispatchEvent(new CustomEvent('wizdeck:apply-layout', { detail: { anchor: applyLy } })))
-    this.host.appendChild(applyLy)
+    this.body.appendChild(applyLy)
 
     const saveLy = document.createElement('button')
     saveLy.className = 'ed-btn ed-btn-block'
@@ -507,7 +564,7 @@ export class PropsPanel {
         doc.layouts = [...(doc.layouts ?? []), { ...copy, id: uid('layout'), name, stateOf: undefined, notes: '' }]
       }, true)
     })
-    this.host.appendChild(saveLy)
+    this.body.appendChild(saveLy)
 
     this.section(t('Speaker notes'))
     const notes = document.createElement('textarea')
@@ -520,7 +577,7 @@ export class PropsPanel {
     notes.addEventListener('change', () => this.editSlideAttrs(slideId, (slide: Slide) => { slide.notes = notes.value }, true))
     notes.title = t('Shown in the speaker view (Slideshow menu, or S while presenting).') +
       (isMacOS() ? ' ' + t('On macOS, open the speaker view before going fullscreen.') : '')
-    this.host.appendChild(notes)
+    this.body.appendChild(notes)
   }
 
   private buildMultiPanel(els: SlideElement[]) {
@@ -561,7 +618,7 @@ export class PropsPanel {
       this.mini(t('Opacity'), Math.round(el.opacity * 100), (v) =>
         this.setNum(el.id, 'opacity', Math.min(Math.max(v / 100, 0), 1))),
     )
-    this.host.appendChild(geo)
+    this.body.appendChild(geo)
 
     this.row('Role', this.select(
       ['none', 'title', 'subtitle', 'body', 'kicker'],
@@ -595,7 +652,7 @@ export class PropsPanel {
         const cap = document.createElement('div')
         cap.className = 'ed-shadow-cap'
         cap.textContent = `Layer ${i + 1}`
-        this.host.appendChild(cap)
+        this.body.appendChild(cap)
       }
       const grid = document.createElement('div')
       grid.className = 'ed-grid2'
@@ -604,7 +661,7 @@ export class PropsPanel {
         this.mini(t('Y'), sh.y ?? 0, (v) => setShadow(i, { y: v })),
         this.mini(t('Blur'), sh.blur, (v) => setShadow(i, { blur: Math.max(v, 0) })),
       )
-      this.host.appendChild(grid)
+      this.body.appendChild(grid)
       this.row('Color', this.colorAlpha(sh.color, (v, fin) => setShadow(i, { color: v }, fin)))
     })
 
@@ -622,7 +679,7 @@ export class PropsPanel {
         else delete e.backdropFilter
       }, true)),
     )
-    this.host.appendChild(fxGrid)
+    this.body.appendChild(fxGrid)
     this.row('Blend', this.select(
       ['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference', 'exclusion'],
       el.blend || 'normal',
@@ -699,14 +756,14 @@ export class PropsPanel {
       this.row('Pair with', sel)
     }
 
-    this.host.appendChild(warn)
+    this.body.appendChild(warn)
 
     const hint = document.createElement('p')
     hint.className = 'ed-hint'
     hint.innerHTML = el.morphId
       ? t('Morphs as <code>{id}</code>, overriding its own id. Set it back to <code>{own}</code> to clear.', { id: effective, own: el.id })
       : t('Elements sharing a morph id morph into each other across slides. Change this (or pick below) to pair with an element on another slide.')
-    this.host.appendChild(hint)
+    this.body.appendChild(hint)
   }
 
   /** Set or clear an element's morph-key override. Writing the element's own
@@ -787,7 +844,7 @@ export class PropsPanel {
       const hint = document.createElement('p')
       hint.className = 'ed-hint'
       hint.textContent = t('Hidden until that press of → while presenting; ← hides it again. Give several elements the same step to reveal them together.')
-      this.host.appendChild(hint)
+      this.body.appendChild(hint)
     }
     this.row('Count up', this.select(
       ['off', 'on'], el.fx?.countUp ? 'on' : 'off',
@@ -857,11 +914,11 @@ export class PropsPanel {
         editPath.title = t('Drag points to reshape · double-click to add/remove · scroll a point to change its speed')
         editPath.addEventListener('click', () =>
           document.dispatchEvent(new CustomEvent('wizdeck:edit-path', { detail: { id: el.id } })))
-        this.host.appendChild(editPath)
+        this.body.appendChild(editPath)
         const speedHint = document.createElement('p')
         speedHint.className = 'ed-hint'
         speedHint.textContent = t('Tip: on the canvas, scroll a point to make the element dwell there or rush past it.')
-        this.host.appendChild(speedHint)
+        this.body.appendChild(speedHint)
       }
     }
 
@@ -946,7 +1003,7 @@ export class PropsPanel {
     makeState.textContent = t('＋ New state linked from this element')
     makeState.title = t('Duplicates this slide as a hidden interactive state and links the selected element to it')
     makeState.addEventListener('click', () => this.createLinkedState(el))
-    this.host.appendChild(makeState)
+    this.body.appendChild(makeState)
   }
 
   /**
@@ -1065,7 +1122,7 @@ export class PropsPanel {
       const fresh = measureElement(this.store.element(el.id) as TextElement, this.store.doc)
       this.mutate(el.id, (e) => { e.h = fresh.height }, true)
     })
-    this.host.appendChild(fit)
+    this.body.appendChild(fit)
   }
 
   /** "Insert field": drops a {{token}} at the end of the text (discussion
@@ -1106,7 +1163,7 @@ export class PropsPanel {
     const hint = document.createElement('p')
     hint.className = 'ed-hint'
     hint.innerHTML = t('While editing: <b>⌘B</b>/<b>⌘I</b>/<b>⌘U</b> · markdown auto-converts — **bold*&#8203;* *italic*&#8203; `code` ~~strike~~ and "- " bullets; pasting markdown converts too. Escape with \\ or press ⌘Z right after to keep the literal characters.')
-    this.host.appendChild(hint)
+    this.body.appendChild(hint)
     this.buildFitHeight(el)
     this.buildFieldPicker(el)
     this.row('Font', this.fontSelect(el))
@@ -1204,7 +1261,7 @@ export class PropsPanel {
           g.stops.push({ at: 0.5, color: mid?.color ?? '#808080' })
           g.stops.sort((a, b) => a.at - b.at)
         }, true))
-      this.host.appendChild(addStop)
+      this.body.appendChild(addStop)
     }
     this.row('Align', this.select(['left', 'center', 'right'], el.align, (v) =>
       this.mutate(el.id, (e) => { (e as TextElement).align = v as TextElement['align'] }, true)))
@@ -1240,7 +1297,7 @@ export class PropsPanel {
     embed.textContent = t('＋ Embed font file…')
     embed.title = t('Bundle a .woff2/.woff/.ttf/.otf into this file and use it here')
     embed.addEventListener('click', () => this.embedFont(el))
-    this.host.appendChild(embed)
+    this.body.appendChild(embed)
   }
 
   /**
@@ -1380,7 +1437,7 @@ export class PropsPanel {
           g.stops.push({ at: 0.5, color: mid?.color ?? '#808080' })
           g.stops.sort((a, b) => a.at - b.at)
         }, true))
-      this.host.appendChild(add)
+      this.body.appendChild(add)
     }
 
     this.row('Stroke', this.colorAlpha(el.stroke === 'transparent' ? 'rgba(30, 42, 58, 0)' : el.stroke, (v, fin) =>
@@ -1454,7 +1511,7 @@ export class PropsPanel {
       unlink.title = t('Stop tracking the table; the chart keeps its current data')
       unlink.addEventListener('click', () => this.mutate(el.id, (e) => { delete (e as ChartElement).source }, true))
       linkRow.append(label, unlink)
-      this.host.appendChild(linkRow)
+      this.body.appendChild(linkRow)
     }
     this.row('Type', this.select(Object.keys(CHART_PRESETS), el.preset ?? 'bar', (v) =>
       this.mutate(el.id, (e) => {
@@ -1471,7 +1528,7 @@ export class PropsPanel {
     const hint = document.createElement('p')
     hint.className = 'ed-hint'
     hint.innerHTML = t('The full <b>chart option</b> as JSON (pure data — use template-string formatters like <code>{b}: {c}</code>, never functions). Tooltips and zoom run while presenting.')
-    this.host.appendChild(hint)
+    this.body.appendChild(hint)
     const ta = document.createElement('textarea')
     ta.className = 'ed-chart-json'
     ta.rows = 12
@@ -1484,7 +1541,7 @@ export class PropsPanel {
         this.mutate(el.id, (e) => { (e as ChartElement).option = parsed }, true)
       } catch { ta.classList.add('ed-invalid') }
     })
-    this.host.appendChild(ta)
+    this.body.appendChild(ta)
   }
 
   private static seriesColor(s: any, palette: string[] | undefined, i: number): string {
@@ -1544,7 +1601,7 @@ export class PropsPanel {
       }))
       rm.classList.add('ed-series-rm')
       row.append(rm)
-      this.host.appendChild(row)
+      this.body.appendChild(row)
     })
     const addRow = document.createElement('div')
     addRow.className = 'ed-chart-add'
@@ -1558,7 +1615,7 @@ export class PropsPanel {
       o.series = ss
     }))
     addRow.appendChild(addBtn)
-    this.host.appendChild(addRow)
+    this.body.appendChild(addRow)
 
     // --- per-axis min/max ---------------------------------------------------
     yAxis.forEach((ax, ai) => {
@@ -1643,7 +1700,7 @@ export class PropsPanel {
       table.appendChild(tr)
     }
     scroll.appendChild(table)
-    this.host.appendChild(scroll)
+    this.body.appendChild(scroll)
 
     const addRow = document.createElement('div')
     addRow.className = 'ed-chart-add'
@@ -1657,7 +1714,7 @@ export class PropsPanel {
       ss.forEach((s) => { if (s) (s.data ?? (s.data = [])).push(0) })
     }))
     addRow.appendChild(addBtn)
-    this.host.appendChild(addRow)
+    this.body.appendChild(addRow)
   }
 
   /** Pie: one row per slice (name · value · colour · remove) + add. */
@@ -1683,7 +1740,7 @@ export class PropsPanel {
       const rm = this.opBtn('✕', t('Remove'), () => this.editPieDatum(el.id, i, null, true))
       rm.classList.add('ed-series-rm')
       row.append(name, val, swatch, rm)
-      this.host.appendChild(row)
+      this.body.appendChild(row)
     })
     const addRow = document.createElement('div')
     addRow.className = 'ed-chart-add'
@@ -1696,7 +1753,7 @@ export class PropsPanel {
       ps.data.push({ name: t('Item {n}', { n: ps.data.length + 1 }), value: 0 })
     }))
     addRow.appendChild(addBtn)
-    this.host.appendChild(addRow)
+    this.body.appendChild(addRow)
   }
 
   private editPieDatum(id: string, i: number, fn: ((d: any) => void) | null, final: boolean) {
@@ -1779,19 +1836,19 @@ export class PropsPanel {
       this.mini(t('Pad Y'), st.cellPadY, (v) => this.mutate(el.id, (e) =>
         { (e as TableElement).style.cellPadY = Math.max(v, 0) }, true)),
     )
-    this.host.appendChild(grid)
+    this.body.appendChild(grid)
 
     const hint = document.createElement('p')
     hint.className = 'ed-hint'
     hint.textContent = t('Double-click a cell to edit. Tab moves across, Enter down.')
-    this.host.appendChild(hint)
+    this.body.appendChild(hint)
 
     const toChart = document.createElement('button')
     toChart.className = 'ed-btn ed-btn-block'
     toChart.textContent = t('Make a chart from this table →')
     toChart.title = t('Create a bar chart from the numbers in this table (first column = labels)')
     toChart.addEventListener('click', () => this.tableToChart(el))
-    this.host.appendChild(toChart)
+    this.body.appendChild(toChart)
   }
 
   /** Bridge: build a bar chart from a table's numeric columns and insert it. */
@@ -1877,7 +1934,7 @@ export class PropsPanel {
       probe.onload = () => { status.textContent = t('Embedded') + ` · ${fmtBytes(bytes)} · ${probe.naturalWidth}×${probe.naturalHeight}` }
       probe.src = resolved
     } else status.textContent = src ? t('Linked') + ` · ${src.slice(0, 60)}` : t('No picture yet')
-    this.host.appendChild(status)
+    this.body.appendChild(status)
     // Replace: through the shrink path, or at original size (the one honest
     // way to say "I want the full-resolution file in the deck").
     const pick = (label: string, original: boolean) => {
@@ -1900,7 +1957,7 @@ export class PropsPanel {
         })
         input.click()
       })
-      this.host.appendChild(b)
+      this.body.appendChild(b)
     }
     pick(t('Replace file…'), false)
     pick(t('Replace file (original size)…'), true)
@@ -1932,7 +1989,7 @@ export class PropsPanel {
     const hint = document.createElement('p')
     hint.className = 'ed-hint'
     hint.textContent = t('Double-click the picture to move it inside its frame; scroll or pinch to zoom.')
-    this.host.appendChild(hint)
+    this.body.appendChild(hint)
     const crop = normalizeCrop(el.crop)
     this.row('Zoom', this.number(Math.round((crop?.scale ?? 1) * 10) / 10, 0.1, (v, fin) =>
       this.mutate(el.id, (e) => {
@@ -1947,14 +2004,14 @@ export class PropsPanel {
     edit.textContent = t('✎ Edit crop on canvas')
     edit.addEventListener('click', () =>
       document.dispatchEvent(new CustomEvent('wizdeck:edit-crop', { detail: { id: el.id } })))
-    this.host.appendChild(edit)
+    this.body.appendChild(edit)
     if (el.crop) {
       const reset = document.createElement('button')
       reset.className = 'ed-btn ed-btn-block'
       reset.textContent = t('Reset crop')
       reset.title = t('Show the whole picture again, the way Fit says')
       reset.addEventListener('click', () => this.mutate(el.id, (e) => { delete (e as ImageElement).crop }, true))
-      this.host.appendChild(reset)
+      this.body.appendChild(reset)
     }
   }
 
@@ -1972,7 +2029,7 @@ export class PropsPanel {
       const kb = Math.round((resolved.length * 3) / 4 / 1024)
       status.innerHTML = t('Embedded in the file') + ` · <b>${kb >= 1024 ? (kb / 1024).toFixed(1) + ' MB' : kb + ' KB'}</b>`
     } else status.textContent = t('Linked — the deck stays small but needs this URL to play.')
-    this.host.appendChild(status)
+    this.body.appendChild(status)
 
     // replace / choose file (embeds; warns over budget)
     const replace = document.createElement('button')
@@ -1999,7 +2056,7 @@ export class PropsPanel {
       })
       input.click()
     })
-    this.host.appendChild(replace)
+    this.body.appendChild(replace)
 
     // URL (reference) — clears an embed when set
     const url = document.createElement('input')
@@ -2023,7 +2080,7 @@ export class PropsPanel {
     const note = document.createElement('p')
     note.className = 'ed-hint'
     note.textContent = t('Autoplay runs only while presenting; browsers require “muted” for video to autoplay.')
-    this.host.appendChild(note)
+    this.body.appendChild(note)
 
     if (el.kind === 'video') {
       this.row('Fit', this.select(['contain', 'cover', 'fill'], el.fit ?? 'contain', (v) =>
@@ -2060,7 +2117,7 @@ export class PropsPanel {
     if (!view) status.textContent = t('No view yet. Capture a picture of the page so it shows offline.')
     else if (view.startsWith('<') || view.startsWith('asset:')) status.textContent = t('View embedded in the file')
     else status.textContent = t('View is a link. It needs the network and shows nothing offline.')
-    this.host.appendChild(status)
+    this.body.appendChild(status)
 
     const capture = document.createElement('button')
     capture.className = 'ed-btn ed-btn-block'
@@ -2086,7 +2143,7 @@ export class PropsPanel {
       })
       input.click()
     })
-    this.host.appendChild(capture)
+    this.body.appendChild(capture)
 
     // Labels stay RAW English: row() translates them and looks its tooltip
     // up by the English label (see buildMediaProps).
@@ -2107,7 +2164,7 @@ export class PropsPanel {
     const note = document.createElement('p')
     note.className = 'ed-hint'
     note.textContent = t('The live frame loads only while online. Offline mode and a missing network show the captured view instead.')
-    this.host.appendChild(note)
+    this.body.appendChild(note)
     // Two things a presenter finds out on stage otherwise: a focused frame
     // keeps the arrow keys until they click outside it, and a live frame means
     // every viewer who presents this deck requests the page from its author —
@@ -2115,14 +2172,14 @@ export class PropsPanel {
     const trade = document.createElement('p')
     trade.className = 'ed-hint'
     trade.textContent = t('While presenting, a clicked frame keeps the arrow keys until you click outside it. Everyone who presents this deck loads the page from its site.')
-    this.host.appendChild(trade)
+    this.body.appendChild(trade)
   }
 
   private buildCodeProps(el: CodeElement) {
     this.section(t('Source Code'))
     const status = document.createElement('p')
     status.className = 'ed-hint'
-    this.host.appendChild(status)
+    this.body.appendChild(status)
     // Font Size
     // Shown in POINTS (the unit office users know); the model stores slide-space
     // px. 1pt = 4/3 px at the slide's 96dpi space, so 32px = 24pt exactly.
@@ -2147,7 +2204,7 @@ export class PropsPanel {
     this.row(t('Language'), this.select(langs, el.grammarName ?? 'js', (v) =>
       this.mutate(el.id, (e) => { (e as CodeElement).grammarName = v }, true)))
     status.textContent = t('{n} languages built in', { n: String(langs.length) })
-    this.host.appendChild(status)
+    this.body.appendChild(status)
   }
 
   // --- element ops --------------------------------------------------------------
@@ -2159,7 +2216,7 @@ export class PropsPanel {
       this.opBtn(ICONS.copy, t('Duplicate'), () => this.duplicate(els)),
       this.opBtn(ICONS.trash, t('Delete'), () => this.deleteEls(els)),
     )
-    this.host.appendChild(row)
+    this.body.appendChild(row)
   }
 
   /** Align / distribute / size / order / rotate — the arrange kit, in
@@ -2182,7 +2239,7 @@ export class PropsPanel {
       cap.textContent = caption
       row.appendChild(cap)
       row.append(...buttons)
-      this.host.appendChild(row)
+      this.body.appendChild(row)
     }
 
     group('Align', [
@@ -2220,7 +2277,7 @@ export class PropsPanel {
         g.title = t('Elements select and move as one; Alt-click reaches a member (⌘G)')
         g.addEventListener('click', () => this.group(els))
       }
-      this.host.appendChild(g)
+      this.body.appendChild(g)
     }
   }
 
@@ -2339,11 +2396,11 @@ export class PropsPanel {
     btn(t('In order'), t('Hide until → is pressed, one after another in reading order — top to bottom, then left to right'), () => this.revealInOrder(els))
     btn(t('Together'), t('Hide until → is pressed, all at once'), () => this.revealTogether(els))
     btn(t('Remove'), t('Show with the slide again'), () => this.removeReveal(els), stepped)
-    this.host.appendChild(row)
+    this.body.appendChild(row)
     const hint = document.createElement('p')
     hint.className = 'ed-hint'
     hint.textContent = t('Numbered badges on the canvas show the order; click one for the next step.')
-    this.host.appendChild(hint)
+    this.body.appendChild(hint)
   }
 
   ungroup(els: SlideElement[]) {
@@ -2407,7 +2464,7 @@ export class PropsPanel {
     const h = document.createElement('h3')
     h.className = 'ed-section'
     h.textContent = title
-    this.host.appendChild(h)
+    this.body.appendChild(h)
   }
 
   private row(label: string, input: HTMLElement): HTMLLabelElement {
@@ -2420,7 +2477,7 @@ export class PropsPanel {
     const tip = ROW_TIPS[label]
     if (tip && !input.title) row.title = t(tip)
     row.append(span, input)
-    this.host.appendChild(row)
+    this.body.appendChild(row)
     return row
   }
 
@@ -2525,7 +2582,7 @@ export class PropsPanel {
     const hint = document.createElement('p')
     hint.className = 'ed-hint'
     hint.textContent = t('Deck-wide brand colours. Anything using a theme colour follows when you change it here.')
-    this.host.appendChild(hint)
+    this.body.appendChild(hint)
     const theme = this.store.doc.theme
     const slot = (label: string, get: () => string, set: (v: string) => void) =>
       this.row(label, this.color(get(), (v, fin) => this.edit(() => set(v), fin)))
@@ -2553,7 +2610,7 @@ export class PropsPanel {
     const codeHead = document.createElement('p')
     codeHead.className = 'ed-hint'
     codeHead.textContent = t('Code colours — one per kind of token in code snippets.')
-    this.host.appendChild(codeHead)
+    this.body.appendChild(codeHead)
     for (const scope of CODE_SCOPES) {
       slot(t(scope.label), () => this.store.doc.theme.codePalette?.[scope.key] ?? DEFAULT_CODE_COLORS[scope.key], (v) => {
         const t2 = this.store.doc.theme
@@ -2566,7 +2623,7 @@ export class PropsPanel {
       reset.textContent = t('Use the built-in code colours')
       reset.title = t('Removes the deck’s code palette; snippets render with the standard scheme again')
       reset.addEventListener('click', () => this.edit(() => { delete this.store.doc.theme.codePalette }, true))
-      this.host.appendChild(reset)
+      this.body.appendChild(reset)
     }
   }
 

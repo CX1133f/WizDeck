@@ -10,8 +10,14 @@ __pycache__/
 data/
 .tmp/
 
+# 图标池：上游 icon_sync.py 把它落进「项目目录/icons/」，正常运行在 tmp/pm-runs/
+# 下；根目录这一个是误跑留下的残留，不该进版本库。
+# （用前导斜杠只挡根目录 —— vendor 里的模板图标库是入库的，不能误伤。）
+/icons/
+
 # 前端构建产物由 `npm run build` 生成；单文件外壳仍然入库，因为它是
 # 「一个文件就是全部软件」这条承诺的实物。
+slides/dist/
 slides/dist-web/
 slides/dist-sealtest/
 

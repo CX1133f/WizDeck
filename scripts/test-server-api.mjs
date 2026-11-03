@@ -66,6 +66,33 @@ try {
   check('体太大 → 413', tooBig.status === 413 && tooBigBody.error === 'body-too-large', `${tooBig.status} ${tooBigBody.error}`)
   check('413 说清上限', /上限|超过/.test(tooBigBody.detail || ''), tooBigBody.detail)
 
+  /* 流式路由必须在册。
+     漏注册时前端只会显示一句「流式规划请求失败（404）」—— 用户既不知道该改
+     前端路径还是重启服务。这条路**不会**调模型（入参校验在模型之前），所以
+     打一发是安全的。 */
+  console.log('\n— 流式路由在册 —')
+  const outlineStream = await raw(srv.url, '/api/v1/outlines/stream', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+  check('POST /outlines/stream 有这条路由（不是 404）', outlineStream.status === 200, `${outlineStream.status}`)
+  check('它回的是事件流', /text\/event-stream/.test(outlineStream.headers.get('content-type') || ''),
+    outlineStream.headers.get('content-type') || '(无)')
+  const streamBody = await outlineStream.text()
+  check('入参不对时用流里的 error 事件说事，不是裸 4xx',
+    /"type":"error"/.test(streamBody) && /no-input/.test(streamBody), streamBody.slice(0, 140))
+  check('流式与 JSON 两条路对同一份入参给同一个错',
+    /no-input/.test(streamBody) && /no-input/.test(String((await api(srv.url, '/outlines', { method: 'POST', body: {} })).json?.error || '')),
+    streamBody.slice(0, 140))
+
+  const extract = await raw(srv.url, '/api/v1/materials/extract', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+  check('POST /materials/extract 有这条路由（不是 404）', extract.status !== 404, `${extract.status}`)
+
   console.log('\n— 静态托管与 SPA 回退 —')
   const spaRoute = await raw(srv.url, '/decks/dk_abcdef123456')
   const spaText = await spaRoute.text()

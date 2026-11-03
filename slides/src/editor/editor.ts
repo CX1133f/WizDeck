@@ -13,8 +13,10 @@ import {
   type ChartElement, type ShapeKind, type Slide, type SlideElement, type TableElement } from '../model'
 import { ENDPOINTS } from '../../../kernel/src/endpoints.ts'
 import { serverStatus, importPptxFile, exportPptxDoc, compileContractSvgs, exportHtmlDoc, downloadBlob, pickPptxFile } from '../api'
-import { showStartScreen, rememberLastSession, lastSession } from '../startscreen'
-import { createWizard, type WizardApplyMeta } from '../genwizard'
+import { rememberLastSession, lastSession, openDeckList } from './decks'
+import { createAiPanel, type AiPanelApplyMeta } from './aicreate'
+import { deckStats } from './deckstats'
+import { createRail, type RailHandle } from './rail'
 import { openAiSettingsDialog } from '../aisettings'
 import { setServerDeckId, openServerDeck, scheduleServerSync } from '../serverdoc'
 import { docToContractSvgs } from '../svgexport'
@@ -80,6 +82,15 @@ function errMessage(e: unknown): string {
   }
   return String(e)
 }
+
+/** 服务端给的一段说明（可能是它自己写的，也可能是连接失败的原文）。 */
+function escapeHtml(s: string): string {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/** 「AI 创作」那个小图标（顶栏手机档与抽屉开关用）。 */
+const ICON_AI = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M4.2 7.5l2.6 1.5M17.2 15l2.6 1.5M4.2 16.5l2.6-1.5M17.2 9l2.6-1.5"/><circle cx="12" cy="12" r="3.2"/></svg>`
 
 const SHAPE_MENU: Array<{ kind: ShapeKind; label: string; icon: string; heads?: 2; draw?: 'line' | 'path' | 'connector' | 'curve-connector' | 'free' | 'poly'; tip: string }> = [
   { kind: 'rect', label: 'Rectangle', icon: ICONS.rect, tip: 'A rectangle — rounded corners, fills, gradients and shadows in the panel' },
@@ -152,9 +163,15 @@ export class Editor {
    *  is the anchor and the canvas slide; this set is what a drag moves and
    *  Delete removes. Empty = just the current slide, as before. */
   private thumbSel: number[] = []
-  private sidebar!: HTMLElement
+  /** 中间的缩略图列：这一份稿子的画面目录 */
+  private thumbs!: HTMLElement
+  /** 左栏：AI 创作（材料 → 大纲 → 成稿，一段流程） */
+  private rail!: HTMLElement
+  private railHandle!: RailHandle
   private props!: HTMLElement
   private dirtyDot!: HTMLElement
+  /** 顶栏的自动保存状态（常驻小字，不是 toast） */
+  private saveChip!: HTMLElement
   private fileChip?: HTMLElement
   /** Name of a deck opened by DROP when no writable handle came with it. */
   private openedAs?: string
@@ -171,9 +188,6 @@ export class Editor {
   constructor(
     private root: HTMLElement,
     private store: Store,
-    /** showStart: 打开首屏生成工位。空壳/首次启动为真；从文件、服务端课件
-     *  或只读副本打开时为假 —— 那些时候用户要的是那份稿子，不是工作台。 */
-    private opts: { showStart?: boolean } = {},
   ) {
     this.build()
     this.wireKeyboard()
@@ -204,17 +218,8 @@ export class Editor {
       this.openLayoutPicker(ev.detail.anchor as HTMLElement, { kind: 'apply' })
     }) as EventListener)
     this.rebuildSidebar()
-    /* The generation workbench is the first thing an editable boot shows:
-       topic in, deck out, straight into this editor. Audience and player files
-       never construct an Editor, so they never see it. */
-    if (this.opts.showStart !== false) {
-      void showStartScreen({
-        size: () => this.store.doc.size,
-        apply: (doc, meta) => this.applyGeneratedDeck(doc, meta),
-        openDeck: (id) => this.openServerDeck(id),
-        continueLast: () => this.continueLastSession(),
-      })
-    }
+    /* 工作台的第一屏就是工作台本身：左边一栏「AI 创作」把材料变成稿子，
+       中间的画布就是那份稿子，右边一栏改它的属性。没有第二道门。 */
   }
 
   /** wire the live-collaboration session (avatars, remote selections, relay) */
@@ -387,7 +392,19 @@ export class Editor {
     history.append(undoB, redoB)
     const saveGroup = div('ed-split')
     saveGroup.append(saveB, this.saveDropdown())
-    actions.append(this.avatarsBox, saveGroup, helpB)
+
+    /* 自动保存状态：一条常驻的小字，不是弹出来的 toast。
+       改动一直在被存下去，这件事应该是「看得见的安心」，而不是一个需要被
+       注意到的瞬间 —— 所以它不闪、不跳，只是安静地把上次存下的时间放在那里。 */
+    this.saveChip = div('ed-savechip')
+    this.saveChip.title = t('改动会自动存进这个浏览器；如果这份稿子存在服务端，也会同步过去。')
+    this.setSaveState('idle')
+
+    /* 顶栏右侧只留「关于这份稿子本身」的东西：自动保存状态、协作者、保存、
+       帮助。原来的预览 / 演示 / 导出三个按钮都搬走了 —— 预览浮层整块删掉，
+       演示搬到画布右下角（缩放条旁边），四条导出路线并进「保存」的下拉菜单。
+       顶栏不再承担「出口」，它只负责「编辑」。 */
+    actions.append(this.saveChip, this.avatarsBox, saveGroup, helpB)
 
     // Phone chrome: two menus that stay EMPTY on a wide screen. Nothing is
     // duplicated — applyPhoneChrome moves the real buttons in and out, so every
@@ -418,8 +435,12 @@ export class Editor {
     slidesB.classList.add('ed-phone-only')
     const formatB = btn(ICONS.panelRight, t('Format'), () => this.togglePanel('right'), t('Format — show or hide the properties panel'))
     formatB.classList.add('ed-phone-only')
+    /* 左栏在手机上也是抽屉，所以它也要有一个开关 —— 它是「生成」这件事的
+       入口，不能只藏在别处。 */
+    const railB = btn(ICON_AI, t('AI 创作'), () => this.togglePanel('rail'), t('AI 创作 — 从材料生成大纲与课件'))
+    railB.classList.add('ed-phone-only')
     const phoneTools = div('ed-phone-tools')
-    phoneTools.append(slidesB, insertD, history)
+    phoneTools.append(railB, slidesB, insertD, history)
 
     this.syncWindowTitle()
 
@@ -435,12 +456,21 @@ export class Editor {
 
     // main area
     const main = div('ed-main')
-    this.sidebar = div('ed-sidebar')
+    /* 左栏：一根竖栏，一个面板。
+       面板本身在 rail.ts 里搭；这里只给它一块空地 —— AI 创作那一块要等服务端
+       的能力面（/health）才知道能不能生成，所以它是异步填的。 */
+    const aiHost = div('ed-rail-panel-host')
+    const railFoot = div('ed-rail-foot')
+    this.railHandle = createRail({ panel: aiHost, footer: railFoot })
+    this.rail = this.railHandle.el
+    /* 中间的缩略图列：以前它是最左边的侧栏，现在它站在画布左边 —— 左边
+       留给「怎么做出这份稿子」，缩略图只负责「这份稿子有哪些页」。 */
+    this.thumbs = div('ed-thumbs')
     const canvasWrap = div('ed-canvas-wrap')
-    // presenting lives in ONE split pill beside the zoom control: the main
-    // half starts the fullscreen show; its menu holds tab-fill and speaker view.
+    /* 演示：全屏放映。它住在画布右下角、缩放条旁边 —— 「讲」的是这份稿子，
+       稿子就在眼前，所以按钮也该站在稿子旁边，而不是远在顶栏。 */
     const pill = div('ed-dropdown ed-present-pill')
-    const showB = btn(ICONS.slideshow, t('Slideshow'), () => this.present(false, true),
+    const showB = btn(ICONS.slideshow, t('演示'), () => this.present(false, true),
       t('Start the slideshow fullscreen — F toggles fullscreen, S opens speaker view, Esc ends'))
     showB.classList.add('ed-pill-main')
     // Nudge: newcomers don't always spot how to start a show — run the neon
@@ -478,15 +508,16 @@ export class Editor {
       if (zb) corner.appendChild(zb)
     })
     this.props = div('ed-props')
-    main.append(this.sidebar, this.makeResizer('left'), canvasWrap, this.makeResizer('right'), this.props)
+    main.append(this.rail, this.makeResizer('left'), this.thumbs, canvasWrap, this.makeResizer('right'), this.props)
 
     this.root.append(bar, main)
 
     // phones/small windows: start with both panels collapsed so the CANVAS
     // is what you see — the topbar toggles (and [ / ]) bring them back
     if (window.innerWidth < 700) {
-      this.sidebar.classList.add('ed-collapsed')
+      this.thumbs.classList.add('ed-collapsed')
       this.props.classList.add('ed-collapsed')
+      this.rail.classList.add('ed-collapsed')
     }
 
     actions.insertBefore(formatB, saveGroup)
@@ -553,7 +584,51 @@ export class Editor {
     this.panel = new PropsPanel(this.props, this.store)
     this.panel.onListIndent = (dir) => { this.canvas.indentList(dir) }
 
+    /* 左栏：AI 创作。它要问一次服务端「能不能生成」，所以是异步的 ——
+       在那之前，先放一句话，别留一块空白让人以为坏了。 */
+    this.mountAiPanel(aiHost)
+
+    /* 左栏底部：我的课件（服务端仓库里的那些稿子）。 */
+    const decksBtn = btn(ICONS.front, t('我的课件'), () => this.openDeckListDialog(), t('打开服务端保存的课件'))
+    decksBtn.classList.add('ed-btn-decks')
+    railFoot.appendChild(decksBtn)
+
     if (!canWriteDeck(this.store.doc.collab)) this.enterReaderMode()
+  }
+
+  /**
+   * 左栏「AI 创作」面板：先问服务端能不能生成，再把面板装进去。
+   *
+   * 服务端不可达时不假装能用：面板上写明缺什么、给出启动命令 —— 一个点了没
+   * 反应的按钮比一句实话更让人费时间。
+   */
+  private async mountAiPanel(host: HTMLElement) {
+    const status = await serverStatus()
+    if (!status.ok) {
+      host.innerHTML =
+        `<div class="wd-start-offline">` +
+          `<b>${t('连不上服务端')}</b>` +
+          `<p>${escapeHtml(status.reason || '')}</p>` +
+          `<code>npm start</code>` +
+          `<p class="wd-start-offlinenote">${t('这个页面必须由 WizDeck 服务托管才能生成与导出；单文件 .wizdeck.html 仍然可以离线编辑。')}</p>` +
+        `</div>`
+      return
+    }
+    const panel = createAiPanel({
+      size: () => this.store.doc.size,
+      apply: (doc, meta) => this.applyGeneratedDeck(doc, meta),
+      configureAi: async () => {
+        const saved = await openAiSettingsDialog()
+        return saved ? serverStatus(true) : null
+      },
+      /* 成稿简报里的数字来自**画布上这份真的稿子**，不是生成时的估算 ——
+         生成之后用户可能又改了几页，字数早就不一样了。 */
+      deckStats: () => deckStats(this.store.doc),
+      /* 成稿已经落在中间的画布上了。左栏不再切到别的地方（以前是切到
+         「页面管理」），它就地进入成稿状态。 */
+      onGenerated: () => { /* 画布已经更新，这里不需要额外动作 */ },
+    }, status)
+    host.appendChild(panel.el)
   }
 
   /** Live viewer: block user edits (store.readOnly), hide editing chrome, and
@@ -583,7 +658,7 @@ export class Editor {
   }
 
   private applyPanelWidths() {
-    this.sidebar.style.setProperty('--panew', `${this.panelW.left}px`)
+    this.thumbs.style.setProperty('--panew', `${this.panelW.left}px`)
     this.props.style.setProperty('--panew', `${this.panelW.right}px`)
   }
 
@@ -591,7 +666,7 @@ export class Editor {
 
   private updatePanelChevrons() {
     const glyph = (side: 'left' | 'right') => {
-      const collapsed = (side === 'left' ? this.sidebar : this.props).classList.contains('ed-collapsed')
+      const collapsed = (side === 'left' ? this.thumbs : this.props).classList.contains('ed-collapsed')
       // chevron points where clicking will move the boundary. 'left'/'right'
       // name the DOM order, not the screen: under an RTL chrome the slide list
       // sits on the right, so the arrow that means "open me" turns around too.
@@ -602,7 +677,7 @@ export class Editor {
       const b = this.panelToggles[side]
       if (b) {
         b.textContent = glyph(side)
-        const collapsed = (side === 'left' ? this.sidebar : this.props).classList.contains('ed-collapsed')
+        const collapsed = (side === 'left' ? this.thumbs : this.props).classList.contains('ed-collapsed')
         b.title = collapsed
           ? side === 'left' ? t('Show slide list ([)') : t('Show properties (])')
           : side === 'left' ? t('Hide slide list ([)') : t('Hide properties (])')
@@ -629,7 +704,7 @@ export class Editor {
     }
     handle.addEventListener('mousedown', (down) => {
       if (down.target === toggle) return // the chevron is a click, not a drag
-      const panel = side === 'left' ? this.sidebar : this.props
+      const panel = side === 'left' ? this.thumbs : this.props
       if (panel.classList.contains('ed-collapsed')) return
       down.preventDefault()
       const startX = down.clientX
@@ -771,6 +846,7 @@ export class Editor {
   private fitTopbar() {
     const bar = this.topbar
     if (!bar || !bar.isConnected) return
+    this.syncDrawerMode()
     const tiers = ['ed-bar-compact', 'ed-bar-tight', 'ed-bar-fold']
     // Phones fold unconditionally. The 700px media query is also what turns
     // the panels into overlay drawers, and the folded bar belongs with it.
@@ -808,9 +884,13 @@ export class Editor {
     this.barMO?.takeRecords()
   }
 
-  togglePanel(side: 'left' | 'right') {
-    const el = side === 'left' ? this.sidebar : this.props
-    el.classList.toggle('ed-collapsed')
+  /** 三根竖栏：缩略图（left）、左栏（rail）、属性（right）。 */
+  private panelEl(side: 'left' | 'right' | 'rail'): HTMLElement {
+    return side === 'left' ? this.thumbs : side === 'rail' ? this.rail : this.props
+  }
+
+  togglePanel(side: 'left' | 'right' | 'rail') {
+    this.panelEl(side).classList.toggle('ed-collapsed')
     this.updatePanelChevrons()
     // the canvas wrap resizes; its ResizeObserver re-fits the stage
   }
@@ -830,11 +910,48 @@ export class Editor {
     return window.innerWidth <= 700
   }
 
+  /** 上一次判断「现在是不是抽屉模式」。null = 还没判断过。 */
+  private lastDrawerMode: boolean | null = null
+
+  /**
+   * 窗口变窄时把三根竖栏收起来，变宽时再放出来。
+   *
+   * 为什么要在**跨过**的那一刻做，而不是一直盯着：桌面窗口拖窄到手机宽度时，
+   * 属性面板还开着的话，它会盖住画布 —— 用户看到的整个屏幕是一张属性表，
+   * 而不是他正在改的那一页。收起来只是一次「换形态」，不是把他正在做的事
+   * 取消掉（面板里的内容都还在，随时能再打开）。
+   */
+  private syncDrawerMode() {
+    const drawers = this.panelsAreDrawers
+    if (this.lastDrawerMode === drawers) return
+    const first = this.lastDrawerMode === null
+    this.lastDrawerMode = drawers
+    if (first) return // build() 已经按初始宽度摆过一次
+    if (drawers) {
+      this.closePanel('left')
+      this.closePanel('right')
+      this.closePanel('rail')
+    } else {
+      this.thumbs.classList.remove('ed-collapsed')
+      this.props.classList.remove('ed-collapsed')
+      this.rail.classList.remove('ed-collapsed')
+    }
+    this.updatePanelChevrons()
+  }
+
   /** Close a panel if it is open — idempotent, unlike togglePanel. */
-  private closePanel(side: 'left' | 'right') {
-    const el = side === 'left' ? this.sidebar : this.props
+  private closePanel(side: 'left' | 'right' | 'rail') {
+    const el = this.panelEl(side)
     if (el.classList.contains('ed-collapsed')) return
     el.classList.add('ed-collapsed')
+    this.updatePanelChevrons()
+  }
+
+  /** Open a panel if it is closed — idempotent, unlike togglePanel. */
+  private openPanel(side: 'left' | 'right' | 'rail') {
+    const el = this.panelEl(side)
+    if (!el.classList.contains('ed-collapsed')) return
+    el.classList.remove('ed-collapsed')
     this.updatePanelChevrons()
   }
 
@@ -863,8 +980,9 @@ export class Editor {
       if (!this.panelsAreDrawers) return
       const target = ev.target as Node
       if (target instanceof Element && target.closest('.ed-topbar')) return
-      if (!this.sidebar.contains(target)) this.closePanel('left')
+      if (!this.thumbs.contains(target)) this.closePanel('left')
       if (!this.props.contains(target)) this.closePanel('right')
+      if (!this.rail.contains(target)) this.closePanel('rail')
     }, { capture: true, signal: this.buildScope.signal })
   }
 
@@ -926,8 +1044,6 @@ export class Editor {
       item(ICONS.plus, t('Duplicate as new deck…'),
         t('A separate deck for you — same content, new identity; it never syncs with this one.'),
         () => this.saveAsNewDeck())
-      // the dialog explains itself; a tooltip here would say the same twice
-      item(ICONS.image, t('Export slides as images…'), '', () => this.exportImages())
       if (isEncryptionActive()) {
         item(ICONS.lock, t('Change password…'),
           t('Pick a new password for this file — takes effect on the next save.'),
@@ -968,8 +1084,11 @@ export class Editor {
       item(ICONS.plus, t('Generate presentation…'),
         t('Give it material or a topic: the server summarises it into an editable outline, then writes the deck into built-in layouts — edit it here, or export a native .pptx.'),
         () => void this.openGenerateDialog())
-      /* PowerPoint：三条路线。导入与零依赖导出随时可用；高保真那条要后端的
-         Python，买到原生公式。菜单只列能力，能不能用由动作当场问 /health。 */
+      /* 导出：顶栏那个「导出」按钮已经撤掉，四条路线并进了这份菜单 —— 原生
+         PowerPoint、PDF、单文件网页、图片。它们的区别只在「导成什么」，所以
+         该共用一个入口，而不是各占顶栏一个位置。
+         PowerPoint 有两条路：零依赖那条随时可用，高保真那条要后端的 Python，
+         买到原生公式。菜单只列能力，能不能用由动作当场问 /health。 */
       item(ICONS.importDoc, t('Import PowerPoint…'),
         t('Reads a .pptx on the server and turns it into an editable deck — tables and charts become editable elements, not pictures.'),
         () => { void this.importPptxInApp() })
@@ -979,13 +1098,45 @@ export class Editor {
       item(ICONS.exportDoc, t('Export high-fidelity PowerPoint…'),
         t('Writes a .pptx through ppt-master — native equations, editable tables and charts. Needs Python with python-pptx on the server.'),
         () => { void this.exportPptxHighFidelity() })
+      item(ICONS.pdf, t('导出 PDF…'),
+        t('通过浏览器的打印管线导出，适合直接发给别人看。'),
+        () => this.exportPdf())
       item(ICONS.exportDoc, t('导出单文件 .wizdeck.html…'),
         t('把当前课件导出成一个自包含的 HTML：双击可用、可离线打开、可当附件发出去。'),
         () => { void this.exportSingleFile() })
+      // the dialog explains itself; a tooltip here would say the same twice
+      item(ICONS.image, t('Export slides as images…'), '', () => this.exportImages())
       item(ICONS.template, t('Start from scratch…'),
         t('Replace every slide with one blank slide. Keeps the deck’s theme, name and live session — ⌘Z undoes.'),
         () => this.startFromScratch())
     }
+  }
+
+  /**
+   * 自动保存状态条。
+   *
+   * 三种状态：idle（还没存过 / 存完了）、saving（正在存）、off（存不了）。
+   * 「off」必须说出来：这个浏览器不能就地写文件时，自动保存退回到浏览器本地
+   * 备份 —— 那是有价值的，但不是同一件事，不能让人以为文件已经写回去了。
+   */
+  private setSaveState(state: 'idle' | 'saving' | 'off', at = Date.now()) {
+    const chip = this.saveChip
+    if (!chip) return
+    chip.classList.toggle('is-saving', state === 'saving')
+    chip.classList.toggle('is-off', state === 'off')
+    if (state === 'saving') {
+      chip.textContent = t('正在保存…')
+      chip.title = t('改动正在存进这个浏览器')
+      return
+    }
+    if (state === 'off') {
+      chip.textContent = t('自动保存已关闭')
+      chip.title = t('这个浏览器不能就地写文件，自动保存只留一份浏览器内的备份')
+      return
+    }
+    const when = new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    chip.textContent = t('已自动保存 {time}', { time: when })
+    chip.title = t('上次保存：{time}', { time: when })
   }
 
   /**
@@ -1139,7 +1290,7 @@ export class Editor {
    * 走同一道闸门：展开版式、量文字高度、逐键重建模型。身份仍然属于当前文件
    * （docId / 协作会话 / 文件模式）—— 内容被导入，身份不被导入。
    */
-  private applyGeneratedDeck(doc: unknown, meta: WizardApplyMeta): boolean {
+  private applyGeneratedDeck(doc: unknown, meta: AiPanelApplyMeta): boolean {
     const parsed = parseDocInputReport(JSON.stringify(doc), { live: this.store.doc })
     if (!parsed) {
       this.toast(t('生成结果不是可用文档'))
@@ -1226,13 +1377,19 @@ export class Editor {
   }
 
   /**
-   * ⋯ → Generate presentation…：与服务端「两阶段」同一个组件。
+   * ⋯ → Generate presentation…：**回到左栏的「AI 创作」**。
    *
-   * 首屏的生成工位与这里共用 genwizard.ts，所以「材料 → 大纲 → 原生 PPT →
-   * 可编辑稿」只有一份实现。成稿直接落进当前编辑器，⌘Z 可以整份退回。
+   * 以前这里是第二个生成入口（一个对话框）。现在只有一个：左栏那一片。
+   * 两个入口意味着两套心智模型、两条各自的实现（首屏一份、对话框一份），
+   * 以及一个必然对不上的问题 ——「我刚才在哪儿生成的」。所以 ⋯ 里的这一项
+   * 不再开新东西，它只是把左栏切到 AI 创作那一边。
    */
   private async openGenerateDialog() {
-    let status = await serverStatus()
+    /* 左栏现在只有这一个面板，没有模式可切 —— 把左栏拉开，让「AI 创作」回到
+       视线里就够了。（面板内部自己记着走到哪一步：材料 / 大纲 / 成稿。） */
+    if (window.innerWidth <= 700) this.togglePanel('rail')
+    else this.openPanel('rail')
+    const status = await serverStatus()
     if (!status.ok) {
       this.toast(t('生成需要后端服务：在项目目录运行 npm start'))
       return
@@ -1241,43 +1398,24 @@ export class Editor {
       /* 没配模型时先把配置框打开：用户不该为了填一个 key 去翻环境变量。 */
       const saved = await openAiSettingsDialog()
       if (!saved) return
-      status = await serverStatus(true)
-      if (!status.canGenerate) {
-        this.toast(status.reason || t('模型还没有配置好'))
-        return
-      }
+      const next = await serverStatus(true)
+      if (!next.canGenerate) this.toast(next.reason || t('模型还没有配置好'))
     }
-    const dlg = document.createElement('dialog')
-    dlg.className = 'ed-gendialog ed-gendialog-wide'
-    const head = document.createElement('h2')
-    head.textContent = t('生成演示文稿')
-    const host = document.createElement('div')
-    host.className = 'ed-genhost'
-    const wizard = createWizard({
+  }
+
+  /**
+   * 「我的课件」：服务端仓库里的那些稿子 + 上次那份没存完的稿子。
+   *
+   * 它以前住在首屏；首屏没有了，所以它搬进左栏底部 —— 一个随时能找到、
+   * 又不占画布位置的入口。
+   */
+  private openDeckListDialog() {
+    void openDeckList({
       size: () => this.store.doc.size,
-      apply: (doc, meta) => {
-        const ok = this.applyGeneratedDeck(doc, meta)
-        if (ok) { dlg.close(); dlg.remove() }
-        return ok
-      },
-      configureAi: async () => {
-        const saved = await openAiSettingsDialog()
-        return saved ? serverStatus(true) : null
-      },
-    }, status)
-    host.appendChild(wizard.el)
-    const actions = document.createElement('div')
-    actions.className = 'ed-dialog-actions'
-    const cancel = document.createElement('button')
-    cancel.className = 'cancel'
-    cancel.textContent = t('取消')
-    cancel.addEventListener('click', () => { dlg.close(); dlg.remove() })
-    actions.appendChild(cancel)
-    dlg.addEventListener('cancel', () => dlg.remove())
-    dlg.append(head, host, actions)
-    document.body.appendChild(dlg)
-    dlg.showModal()
-    wizard.focus()
+      apply: (doc, meta) => this.applyGeneratedDeck(doc, meta),
+      openDeck: (id) => this.openServerDeck(id),
+      continueLast: () => this.continueLastSession(),
+    })
   }
 
   /** Set or change the encryption password (double-entry dialog). */
@@ -1573,23 +1711,23 @@ export class Editor {
   private rebuildSidebar() {
     // States sit in doc order right after their parent and render nested —
     // smaller, indented, dimmed — so the structure reads at a glance.
-    const scroll = this.sidebar.scrollTop
-    this.sidebar.innerHTML = ''
+    const scroll = this.thumbs.scrollTop
+    this.thumbs.innerHTML = ''
     const slides = this.store.doc.slides
     slides.forEach((slide, i) => {
       // hover gap = insert here; never between a parent and its states
-      if (!slide.stateOf) this.sidebar.appendChild(this.insertGap(i))
+      if (!slide.stateOf) this.thumbs.appendChild(this.insertGap(i))
       const item = this.makeThumb(slide, i, !!slide.stateOf)
       if (slide.stateOf) item.classList.add('ed-thumb-state')
       if (slide.hidden) item.classList.add('ed-thumb-hidden')
-      this.sidebar.appendChild(item)
+      this.thumbs.appendChild(item)
     })
-    this.sidebar.appendChild(this.insertGap(slides.length))
+    this.thumbs.appendChild(this.insertGap(slides.length))
     const add = btn(ICONS.plus, t('New slide'), () => this.openLayoutPicker(add))
     add.classList.add('ed-add-slide')
     add.title = t('New slide from a layout')
-    this.sidebar.appendChild(add)
-    this.sidebar.scrollTop = scroll
+    this.thumbs.appendChild(add)
+    this.thumbs.scrollTop = scroll
     this.highlightSidebar()
   }
 
@@ -1765,7 +1903,7 @@ export class Editor {
     let active: HTMLElement | undefined
     // the selection paints parents AND their states (they move together)
     const selected = new Set(expand(this.store.doc.slides, this.thumbSel))
-    this.sidebar.querySelectorAll<HTMLElement>('.ed-thumb').forEach((n) => {
+    this.thumbs.querySelectorAll<HTMLElement>('.ed-thumb').forEach((n) => {
       const idx = Number(n.dataset.index)
       const isActive = idx === this.store.currentIndex
       n.classList.toggle('active', isActive)
@@ -1788,7 +1926,7 @@ export class Editor {
   private scheduleThumbs() {
     clearTimeout(this.thumbTimer)
     this.thumbTimer = window.setTimeout(() => {
-      const thumbs = this.sidebar.querySelectorAll<HTMLElement>('.ed-thumb')
+      const thumbs = this.thumbs.querySelectorAll<HTMLElement>('.ed-thumb')
       if (thumbs.length !== this.store.doc.slides.length) return this.rebuildSidebar()
       const base = Math.max(96, this.panelW.left - 52)
       thumbs.forEach((item) => {
@@ -1811,6 +1949,28 @@ export class Editor {
   }
 
   // --- slide ops ------------------------------------------------------------------
+
+  /**
+   * 隐藏 / 取消隐藏这一页。
+   *
+   * 为什么它现在住在缩略图的右键菜单里：以前这个动作在左栏「页面管理」的
+   * 清单里 —— 那一栏连同整个 tab 已经删掉了。能力不能跟着界面一起消失，所以
+   * 搬到缩略图的右键菜单：清单页本来就是「这一页要怎么处理」的地方。
+   *
+   * 藏起来的页不进放映、不进 PDF，但还在稿子里 —— 随时能取消隐藏。
+   */
+  private toggleSlideHidden(i: number) {
+    const slide = this.store.doc.slides[i]
+    if (!slide || slide.stateOf) return
+    const wasHidden = !!slide.hidden
+    this.store.commit(() => {
+      if (wasHidden) delete slide.hidden
+      else slide.hidden = true
+    }, 'slides')
+    this.toast(wasHidden
+      ? t('这一页已取消隐藏')
+      : t('这一页已隐藏：放映与 PDF 里不会出现'))
+  }
 
   private duplicateSlide(i: number) {
     // Duplicated slides keep element ids → set transition to morph and you
@@ -3145,7 +3305,7 @@ export class Editor {
     if (target.closest('input, textarea, a, [contenteditable="true"]')) return false
     if (this.store.readOnly || this.presenting) return false
 
-    const thumb = target.closest<HTMLElement>('.ed-sidebar .ed-thumb')
+    const thumb = target.closest<HTMLElement>('.ed-thumbs .ed-thumb')
     if (thumb) {
       openCtxMenu(x, y, this.slideMenuItems(Number(thumb.dataset.index), thumb))
       return true
@@ -3266,12 +3426,23 @@ export class Editor {
   }
 
   private slideMenuItems(i: number, thumb: HTMLElement): CtxItem[] {
-    return [
+    const slide = this.store.doc.slides[i]
+    const hidden = !!slide?.hidden
+    const items: CtxItem[] = [
       { label: t('New slide'), run: () => this.openLayoutPicker(thumb, { kind: 'insert', at: i + 1 }) },
       { label: t('Duplicate slide'), run: () => this.duplicateSlide(i) },
-      'sep',
-      { label: t('Delete slide'), danger: true, run: () => this.deleteSlide(i) },
     ]
+    /* 「隐藏这一页」只对真正的页有意义：交互态页跟着母页走，藏它没有意义。 */
+    if (slide && !slide.stateOf) {
+      items.push('sep')
+      items.push({
+        label: hidden ? t('取消隐藏这一页') : t('隐藏这一页'),
+        run: () => this.toggleSlideHidden(i),
+      })
+    }
+    items.push('sep')
+    items.push({ label: t('Delete slide'), danger: true, run: () => this.deleteSlide(i) })
+    return items
   }
 
   /** Menu Paste. A click carries no clipboardData, so the text has to be
