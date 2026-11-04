@@ -50,6 +50,11 @@ const DOC = {
         color: '#1F2937', align: 'left', valign: 'top', lineHeight: 1.2,
       },
       {
+        id: 'el-vertical', type: 'text', x: 1000, y: 40, w: 90, h: 300, rotation: 0, opacity: 1,
+        html: '竖排验收', fontSize: 32, fontFamily: 'Inter', fontWeight: 400,
+        color: '#1F2937', align: 'center', valign: 'top', lineHeight: 1.3, vertical: true,
+      },
+      {
         id: 'el-box', type: 'shape', x: 60, y: 140, w: 320, h: 100, rotation: 0, opacity: 1,
         shape: 'rect', fill: '#DBE4F3', stroke: '#2F80ED', strokeWidth: 2, radius: 10,
       },
@@ -113,6 +118,10 @@ try {
   check('导出的 pptx 含原生图表部件', chartParts.length > 0, names.filter((n) => n.includes('chart')).join(', '))
   check('slide 引用了图表部件', /<c:chart[^>]*r:id=/.test(slideXml) || names.some((n) => /slide1\.xml\.rels$/.test(n)), slideXml.slice(0, 200))
   check('导出的 pptx 含真文本框（a:t）', slideXml.includes('<a:t>'))
+  /* 竖排文本：写成 PowerPoint 的竖排文本框（bodyPr vert="eaVert"），不是把字
+     旋转着画成图片 —— 它在 PowerPoint 里仍然是可编辑的一段竖排文字。 */
+  check('竖排文本导出成 bodyPr vert="eaVert"', /<a:bodyPr[^>]*vert="eaVert"/.test(slideXml),
+    (slideXml.match(/<a:bodyPr[^>]*>/g) || []).join(' ').slice(0, 220))
   check('形状（a:prstGeom）也写出来了', /<a:prstGeom/.test(slideXml))
   check('导出的 pptx 写了翻页切换（p:transition / p:fade）',
     /<p:transition[^>]*>/.test(slideXml) && /<p:fade\/>/.test(slideXml),
@@ -131,6 +140,11 @@ try {
   const slides = doc.slides || []
   check('拿到文档（format 正确）', doc.format === 'wizdeck/slides', String(doc.format))
   check('往返页数一致', slides.length === DOC.slides.length, `${slides.length} vs ${DOC.slides.length}`)
+  /* 按内容找回来（导入会重铸 id）：竖排必须是**竖排**回来，而不是"看着像"。 */
+  const backVertical = slides.flatMap((s) => s.elements || [])
+    .find((e) => e.type === 'text' && /竖排验收/.test(String(e.html || '')))
+  check('竖排文本再打开还是竖排', !!backVertical && backVertical.vertical === true,
+    JSON.stringify(backVertical && { html: backVertical.html, vertical: backVertical.vertical }))
   check('往返保住了翻页切换', slides[0] && slides[0].transition === 'fade', slides[0] && slides[0].transition)
   const els = slides[0] ? slides[0].elements : []
   const counts = els.reduce((acc, e) => { acc[e.type] = (acc[e.type] || 0) + 1; return acc }, {})

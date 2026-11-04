@@ -724,6 +724,10 @@ export function renderElement(el: SlideElement, doc: WizDeckDoc, opts: RenderOpt
       inner.style.lineHeight = String(el.lineHeight)
       if (el.letterSpacing) inner.style.letterSpacing = `${el.letterSpacing}px`
       inner.style.width = '100%'
+      // 竖排：文字自上而下、列从右往左（= PowerPoint 的竖排文本框）。只改书写方向，
+      // 盒子照旧由 justify-content 按 valign 摆放 —— 横排竖排里「框内垂直对齐」
+      // 说的是同一件事，导出时它变成 `a:bodyPr vert="eaVert"`。
+      if (el.vertical) inner.style.writingMode = 'vertical-rl'
       inner.innerHTML = resolveMath(sanitizeHtml(resolveFields(el.html, opts.fields)), opts.mathHint)
       // layout placeholder: prompt while empty (editor), gone while presenting
       const isEmpty = !inner.textContent?.trim() && !el.html.includes('<img')

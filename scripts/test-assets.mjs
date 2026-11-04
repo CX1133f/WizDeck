@@ -18,6 +18,8 @@
 
    用法：node scripts/test-assets.mjs
    ========================================================================== */
+import fs from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { ROOT } from './lib/server.mjs'
 import { brandCatalog, getBrand, brandBrief, brandPalette } from '../server/core/brands.mjs'
@@ -28,6 +30,7 @@ import {
   renderLockImages, validateImageRefs, normalizeImageMode, placedRequests, IMAGE_ROW_COLUMNS,
 } from '../server/core/images.mjs'
 import { narrationCapability } from '../server/core/narration.mjs'
+import { createImageSettings } from '../server/core/image-settings.mjs'
 import { parsePlan, planAnchors, renderDesignSpec, renderSpecLock, buildArtifacts } from '../server/core/strategist.mjs'
 import { createPipeline } from '../server/core/pipeline.mjs'
 
@@ -201,6 +204,68 @@ const art = buildArtifacts(parsed.plan, { size: SIZE, format: 'ppt169', root: RO
 check('带图的两份产物过上游 schema', art.ok, art.errors.slice(0, 4).join('；'))
 check('§III 有 AI Image Strategy（上游的条件规则）', /### AI Image Strategy/.test(art.designSpec))
 check('§I 的 Narration Audio 跟着开关走', /Narration Audio \| enabled/.test(art.designSpec))
+
+/* ── 配图配置层（网页保存 → 注入进程环境 → 上游脚本与 images.mjs 同时看见）──
+   探针全部走桩：这一节一次真请求都不该发出去，更不该生成任何图。 */
+console.log('\n— 配图配置：网页 > 环境变量 —')
+const imgDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'wizdeck-image-'))
+let probe = { status: 400, body: '{"code":"InvalidParameter","message":"Field text cannot be an empty string"}' }
+let lastCall = { url: '', body: '' }
+const fetchImpl = async (url, init) => {
+  lastCall = { url, body: String(init.body || '') }
+  return { status: probe.status, text: async () => probe.body }
+}
+const imgEnv = { IMAGE_BACKEND: 'gemini', GEMINI_API_KEY: 'env-key' }
+const imgSettings = await createImageSettings({ dataDir: imgDataDir, env: imgEnv, fetchImpl, log: () => {} })
+
+const capEnv = imgSettings.capability()
+check('只有环境变量时也报事实（选了 gemini 且有 key）', capEnv.backend === 'gemini' && capEnv.ready && capEnv.source === 'env', capEnv.reason)
+check('能力里不含密钥', !JSON.stringify(imgSettings.public()).includes('env-key'))
+
+const savedImg = await imgSettings.save({ backend: 'qwen', apiKey: 'sk-saved-123456' })
+check('保存后 IMAGE_BACKEND 换成网页那一份', imgEnv.IMAGE_BACKEND === 'qwen', imgEnv.IMAGE_BACKEND)
+check('密钥写进上游第一个读的变量', imgEnv.QWEN_API_KEY === 'sk-saved-123456')
+check('qwen 的地址默认打大陆（上游默认国际站，大陆 key 必 401）', imgEnv.QWEN_BASE_URL === 'https://dashscope.aliyuncs.com/api/v1', imgEnv.QWEN_BASE_URL)
+check('保存后能力口径跟着变', savedImg.backend === 'qwen' && savedImg.ready && savedImg.source === 'web', savedImg.reason)
+check('public 只说 keySet，不回密钥', savedImg.keySet === true && !JSON.stringify(savedImg).includes('sk-saved'))
+
+const reuse = await imgSettings.save({ backend: 'qwen', apiKey: '' })
+check('留空密钥沿用已保存的那把', reuse.keySet && imgEnv.QWEN_API_KEY === 'sk-saved-123456')
+
+const probed = await imgSettings.test({ backend: 'qwen', apiKey: '' })
+check('探针打的是上游那条 multimodal 路径', /services\/aigc\/multimodal-generation\/generation$/.test(lastCall.url), lastCall.url)
+check('探针发的是空提示词（一次都不生成）', /"text":""/.test(lastCall.body), lastCall.body)
+check('400 参数被拒 = 鉴权通过', probed.ok === true && probed.backend === 'qwen')
+probe = { status: 401, body: 'InvalidApiKey' }
+const rejected = await imgSettings.test({ backend: 'qwen', apiKey: '' }).catch((e) => e)
+check('401 要说清是密钥被拒', rejected.code === 'image-key-rejected', rejected.code)
+probe = { status: 404, body: 'no route' }
+const missing = await imgSettings.test({ backend: 'qwen', apiKey: '' }).catch((e) => e)
+check('404 要说清多半是没开通图像生成', missing.code === 'image-path-missing', missing.code)
+const noProbe = await imgSettings.test({ backend: 'gemini', apiKey: 'g-key' }).catch((e) => e)
+check('没有免生成探针的后端如实拒绝', noProbe.code === 'image-probe-unsupported' && noProbe.status === 501, noProbe.code)
+
+const badBackend = await imgSettings.save({ backend: 'midjourney', apiKey: 'x' }).catch((e) => e)
+check('不认识的后端被拒并给出可选清单', badBackend.code === 'bad-image-backend', badBackend.code)
+const noKey = await imgSettings.save({ backend: 'zhipu', apiKey: '' }).catch((e) => e)
+check('没有密钥时说要填哪一个', noKey.code === 'missing-image-api-key' && /ZHIPU_API_KEY/.test(noKey.detail || ''), noKey.code)
+
+const clearedImg = await imgSettings.clear()
+check('清除后部署方 export 的环境变量原样还在', imgEnv.IMAGE_BACKEND === 'gemini' && imgEnv.GEMINI_API_KEY === 'env-key', JSON.stringify(imgEnv))
+check('清除后网页写进去的那几个键被抹掉', !imgEnv.QWEN_API_KEY && !imgEnv.QWEN_BASE_URL)
+check('清除后落盘文件也没了', !(await fs.readFile(path.join(imgDataDir, 'image-settings.json'), 'utf8').catch(() => '')))
+check('清除后能力回到环境变量', clearedImg.backend === 'gemini' && clearedImg.source === 'env', clearedImg.reason)
+
+/* 上游也认别名（qwen 读 QWEN_API_KEY 或 DASHSCOPE_API_KEY）。 */
+const aliasSettings = await createImageSettings({ dataDir: imgDataDir, env: { IMAGE_BACKEND: 'qwen', DASHSCOPE_API_KEY: 'alias-key' }, fetchImpl, log: () => {} })
+check('别名密钥也算就绪（DASHSCOPE_API_KEY）', aliasSettings.capability().ready && aliasSettings.capability().keyEnv === 'DASHSCOPE_API_KEY')
+const unknown = await createImageSettings({ dataDir: imgDataDir, env: { IMAGE_BACKEND: 'midjourney' }, fetchImpl, log: () => {} })
+check('不认得的后端要说清可用的是哪些', !unknown.capability().ready && /可用/.test(unknown.capability().reason), unknown.capability().reason)
+const blankSettings = await createImageSettings({ dataDir: path.join(imgDataDir, 'nothing'), env: {}, fetchImpl, log: () => {} })
+check('什么都没配时说清会自动跳过 AI 配图', !blankSettings.capability().ready && /跳过/.test(blankSettings.capability().reason), blankSettings.capability().reason)
+const disabled = await createImageSettings({ dataDir: imgDataDir, env: {}, enabled: false, fetchImpl, log: () => {} })
+check('服务端关掉网页配置时配图也一并关掉', (await disabled.save({ backend: 'qwen', apiKey: 'k' }).catch((e) => e)).code === 'ai-config-disabled')
+await fs.rm(imgDataDir, { recursive: true, force: true })
 
 /* ── 死路径清掉 ──────────────────────────────────────────────────────────── */
 console.log('\n— 死路径 —')

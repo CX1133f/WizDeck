@@ -25,6 +25,7 @@ import { readJson, readPptx } from './http/body.mjs'
 import { sendBytes, sendError, sendJson, sendMethodNotAllowed, sendNotFound } from './http/respond.mjs'
 import { createStatic } from './http/static.mjs'
 import { createAiSettings } from './core/ai-settings.mjs'
+import { createImageSettings } from './core/image-settings.mjs'
 import { createPipeline } from './core/pipeline.mjs'
 import { createNative } from './core/native.mjs'
 import { materialBodyLimit } from './core/material-extract.mjs'
@@ -104,6 +105,17 @@ export async function createApp(options = {}) {
     log,
   })
 
+  /* AI 配图住在上游的 Python 脚本里，而它只认环境变量：这一层把网页/环境里的
+     配图配置 apply() 进进程环境，之后 core/images.mjs 的闸门与 image_gen.py
+     读到的就是同一份事实。必须在 pipeline 之前建好 —— 生成随第一份稿子就来。 */
+  const imageSettings = await createImageSettings({
+    dataDir: config.dataDir,
+    env,
+    enabled: config.ai.webConfig,
+    log,
+  })
+  imageSettings.apply()
+
   const pipeline = createPipeline({
     ai: { resolve: () => aiSettings.resolve() },
     /* 第 1 阶段有自己的预算（见 config.ai.outlineTimeoutMs 的注释）：这一份计划
@@ -138,6 +150,7 @@ export async function createApp(options = {}) {
     pipeline,
     native,
     aiSettings,
+    imageSettings,
     log,
     startedAt,
     getConvert,
@@ -316,7 +329,7 @@ export async function createApp(options = {}) {
     await fsCleanup(config.tmpDir)
   }
 
-  return { config, store, pipeline, native, aiSettings, router, handler: handle, listen, close, getConvert }
+  return { config, store, pipeline, native, aiSettings, imageSettings, router, handler: handle, listen, close, getConvert }
 }
 
 async function fsCleanup(dir) {

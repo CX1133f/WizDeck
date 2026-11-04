@@ -361,8 +361,7 @@ export class Editor {
 
     const insert = div('ed-group ed-insert')
     insert.append(
-      btn(ICONS.text, t('Text'), () => this.canvas.insert(defaultText({ color: readableInk(this.store.slide.background), y: 120 + Math.random() * 200 }), true),
-        t('Add a text box — double-click it to edit; **bold**, *italic*, `code` and “- ” bullets format as you type')),
+      this.textDropdown(),
       this.shapeDropdown(),
       btn(ICONS.image, t('Image'), () => this.pickImage(),
         t('Add an image — or just paste one (⌘V) straight onto the slide')),
@@ -618,8 +617,11 @@ export class Editor {
       size: () => this.store.doc.size,
       apply: (doc, meta) => this.applyGeneratedDeck(doc, meta),
       configureAi: async () => {
-        const saved = await openAiSettingsDialog()
-        return saved ? serverStatus(true) : null
+        /* 模型与配图是两份配置：只动了配图也要刷新能力，否则「配图」下拉还写着
+           上一份事实。 */
+        let touched = false
+        const saved = await openAiSettingsDialog({ onImages: () => { touched = true } })
+        return (saved || touched) ? serverStatus(true) : null
       },
       /* 成稿简报里的数字来自**画布上这份真的稿子**，不是生成时的估算 ——
          生成之后用户可能又改了几页，字数早就不一样了。 */
@@ -627,6 +629,10 @@ export class Editor {
       /* 成稿已经落在中间的画布上了。左栏不再切到别的地方（以前是切到
          「页面管理」），它就地进入成稿状态。 */
       onGenerated: () => { /* 画布已经更新，这里不需要额外动作 */ },
+      /* ★ 逐页实时预览：模型画完一页 → 这一页当场铺到画布上。 */
+      previewPage: (index, svg, title, total) => this.previewDesignPage(index, svg, title, total),
+      /* 这一轮没成：把用户原来的稿子还回去（别把一堆预览页留在画布上）。 */
+      previewFailed: () => this.restoreDesignPreview(),
     }, status)
     host.appendChild(panel.el)
   }
@@ -1296,6 +1302,10 @@ export class Editor {
       this.toast(t('生成结果不是可用文档'))
       return false
     }
+    /* 整稿成了：逐页预览铺上去的中间态到此为止（真正的可编辑文档要接管画布）。
+       放在**解析成功之后**：解析失败时预览还得留着，好让 runBuild 把它撤掉，
+       而不是把一堆中间态留在画布上。 */
+    this.clearDesignPreview()
     const dropped = parsed.report.dropped.length
     /* validate()'s findings ride in the load report. A generated deck can
        overflow a layout frame by one line and look fine, so the count is said
@@ -1335,6 +1345,100 @@ export class Editor {
         : t('Generated {n} slides — ⌘Z undoes', { n: String(meta.slides) }))
     }
     return true
+  }
+
+  /* ── 第 2 阶段 · 逐页实时预览 ────────────────────────────────────────
+     模型画完一页 → 这一页当场铺到画布上；整稿跑完、编译回读成可编辑文档后，
+     applyGeneratedDeck 把它们整体替换掉。 */
+
+  /** 预览进行中：画布在换页，但这份稿子还不该被存（它是中间态）。 */
+  private previewing = false
+  private previewPages = new Map<number, { svg: string; title: string }>()
+  private previewBackup: { slides: Slide[]; index: number } | null = null
+  private previewTotal = 0
+  /**
+   * 已经铺好的预览页，按页号缓存。
+   *
+   * 为什么缓存：一页 SVG 有 300KB，每来一页就重建全部页面 = 每页都要重新解析
+   * 几 MB 的标记（DOMParser + 清洗）。九页下来是几十次全量重画 —— 画面会卡。
+   * 缓存住以后，只有**刚画完的那一页**会被换掉，其余的原地不动。
+   */
+  private previewSlides = new Map<number, { slide: Slide; real: boolean; svg: string }>()
+
+  /**
+   * 一页刚画完 —— 当场把它铺到画布上。
+   *
+   * 为什么是「整页一个 svg 元素」而不是拆成逐个可编辑对象：上游画出来的是
+   * **一整页的 SVG**（版面、字体、配色都在里面）。要把它拆成可编辑对象，得逐页
+   * 跑一遍上游编译再回读 —— 一页几十秒，9 页就是又一轮整稿的时间。SVG 本身
+   * 就是这一页真实的版面：先原样铺上去让人看见，等整稿编译完再整体替换。
+   *
+   * 预览页**不进撤销栈、也不触发存盘**：它是一个中间态 —— 撤销一次应当撤销
+   * 整份替换，而不是被一堆中间态塞满；存盘更不该把一堆预览页写进用户的文件。
+   */
+  previewDesignPage(index: number, svg: string, title: string, total: number) {
+    if (!svg) return
+    if (!this.previewBackup) {
+      this.previewBackup = { slides: this.store.doc.slides, index: this.store.currentIndex }
+      this.previewing = true
+    }
+    this.previewPages.set(index, { svg, title })
+    this.previewTotal = Math.max(this.previewTotal, Math.max(total, index + 1))
+    this.paintPreviewSlides(index)
+  }
+
+  /** 这一轮没成：把用户原来的稿子原样还回去。 */
+  restoreDesignPreview() {
+    const backup = this.previewBackup
+    this.previewBackup = null
+    this.previewPages.clear()
+    this.previewSlides.clear()
+    this.previewTotal = 0
+    this.previewing = false
+    if (!backup) return
+    this.store.doc.slides = backup.slides
+    this.store.goTo(backup.index)
+    this.store.emit('slides')
+    this.store.emit('doc')
+  }
+
+  /** 整稿成了：预览状态收工（画布交给真正的可编辑文档）。 */
+  clearDesignPreview() {
+    this.previewBackup = null
+    this.previewPages.clear()
+    this.previewSlides.clear()
+    this.previewTotal = 0
+    this.previewing = false
+  }
+
+  /**
+   * 把预览页铺成页面列表。
+   *
+   * 还没画完的那一页留一个**占位**（而不是空页）：并发下页面是乱序完成的，
+   * 没有占位的话用户会以为第 3 页就是第 1 页。
+   */
+  private paintPreviewSlides(focus: number) {
+    const doc = this.store.doc
+    const size = doc.size || { width: 1920, height: 1080 }
+    const slides: Slide[] = []
+    for (let i = 0; i < this.previewTotal; i++) {
+      const p = this.previewPages.get(i)
+      const cached = this.previewSlides.get(i)
+      /* 只有两种情况要重建：这一页还没铺过（第一次），或者它**变了** ——
+         从占位变成真的，或者这一页被重画过（模型重试后 SVG 不一样）。
+         其余的原地留着 —— 不重新解析那几百 KB 的 SVG。 */
+      if (!cached || (p && p.svg !== cached.svg)) {
+        const slide = p ? previewPageSlide(p, i, size) : previewPlaceholderSlide(i, size)
+        this.previewSlides.set(i, { slide, real: !!p, svg: p ? p.svg : '' })
+        slides.push(slide)
+        continue
+      }
+      slides.push(cached.slide)
+    }
+    doc.slides = slides
+    this.store.goTo(Math.max(0, Math.min(focus, slides.length - 1)))
+    this.store.emit('slides')
+    this.store.emit('doc')
   }
 
   /** 首屏列表里打开一份服务端课件（内容仍是外来输入，走同一道闸门）。 */
@@ -1618,6 +1722,52 @@ export class Editor {
     if (this.store.doc.collab?.role === 'audience') return
     this.session.enableSharing()
     await startSharing(this.session, this.store)
+  }
+
+  /**
+   * 文本 = 横向 / 竖向两个入口（与「形状」「媒体」同一个下拉样式）。
+   * 竖排给的是**瘦高的默认框**：竖排文字按列往下走，给一个横排的宽扁框
+   * 等于让它往左边长成一堆细列，第一眼就像坏了。
+   */
+  private textDropdown(): HTMLElement {
+    const wrap = div('ed-dropdown')
+    const trigger = btn(ICONS.text, t('Text'), () => wrap.classList.toggle('open'))
+    const menu = div('ed-menu')
+    const ink = () => readableInk(this.store.slide.background)
+    const items: Array<{ label: string; tip: string; make: () => ReturnType<typeof defaultText> }> = [
+      {
+        label: '横向文本',
+        tip: 'Add a text box — double-click it to edit; **bold**, *italic*, `code` and “- ” bullets format as you type',
+        make: () => defaultText({ color: ink(), y: 120 + Math.random() * 200 }),
+      },
+      {
+        label: '竖向文本',
+        tip: 'Add a vertical text box — CJK stays upright, Latin rotates; exports as PowerPoint’s 竖排文本框',
+        make: () => {
+          const size = this.store.doc.size
+          return defaultText({
+            color: ink(),
+            x: Math.max(40, size.width - size.width * 0.1 - 30),
+            y: Math.round(size.height * 0.1),
+            w: Math.round(size.width * 0.1),
+            h: Math.round(size.height * 0.8),
+            vertical: true,
+          })
+        },
+      },
+    ]
+    for (const item of items) {
+      const b = btn('', t(item.label), () => {
+        wrap.classList.remove('open')
+        this.canvas.insert(item.make(), true)
+      }, t(item.tip))
+      menu.appendChild(b)
+    }
+    wrap.append(trigger, menu)
+    document.addEventListener('pointerdown', (ev) => {
+      if (!wrap.contains(ev.target as Node)) wrap.classList.remove('open')
+    }, { signal: this.buildScope.signal })
+    return wrap
   }
 
   private shapeDropdown(): HTMLElement {
@@ -2506,6 +2656,8 @@ export class Editor {
 
   private scheduleAutosave() {
     if (this.store.doc.readonly) return
+    /* 逐页预览是中间态：不能把它存进用户的文件（存盘的是最后那份可编辑稿）。 */
+    if (this.previewing) return
     clearTimeout(this.autosaveTimer)
     this.autosaveTimer = window.setTimeout(() => { void this.runAutosave() }, 2500)
   }
@@ -2516,6 +2668,8 @@ export class Editor {
    */
   private scheduleServerDocSync() {
     if (this.store.doc.readonly || isBodySealed()) return
+    /* 同上：预览页不该被同步到服务端（服务端存的是最终那份稿子）。 */
+    if (this.previewing) return
     scheduleServerSync(() => ({ doc: this.store.doc, title: this.store.doc.title || '' }))
   }
 
@@ -3534,6 +3688,71 @@ function stripCollabSecrets(doc: import('../model').WizDeckDoc, opts: { keepRoom
 /** Deep-clone an element with a fresh id (same-slide duplicates must not share ids). */
 function cloneElement(el: SlideElement): SlideElement {
   return { ...JSON.parse(JSON.stringify(el)), id: uid(el.type[0]), x: el.x + 24, y: el.y + 24 }
+}
+
+/**
+ * 一页的实时预览：**整页一张 SVG**，铺满画布。
+ *
+ * 为什么是 SVG 而不是拆开的对象：上游画出来的是一整页的 SVG，拆成可编辑对象
+ * 得逐页再跑一遍编译（几十秒一页）。预览要的是「立刻看见」，所以原样铺上去。
+ */
+function previewPageSlide(
+  p: { svg: string; title: string },
+  index: number,
+  size: { width: number; height: number },
+): Slide {
+  return {
+    id: uid('slide'),
+    background: '#FFFFFF',
+    transition: 'none',
+    elements: [{
+      id: uid('el'),
+      type: 'svg',
+      x: 0, y: 0, w: size.width, h: size.height,
+      rotation: 0, opacity: 1,
+      markup: p.svg,
+    }],
+    notes: '',
+    name: p.title ? `${index + 1}. ${p.title}` : `第 ${index + 1} 页`,
+  }
+}
+
+/**
+ * 还没画完的那一页：占个位。
+ *
+ * 为什么占位而不是空页：并发下页面是**乱序**完成的（实测第 3 页常常先出来），
+ * 没有占位的话用户会以为第 3 页就是第 1 页。
+ */
+function previewPlaceholderSlide(
+  index: number,
+  size: { width: number; height: number },
+): Slide {
+  const w = size.width
+  const h = size.height
+  const label = `第 ${index + 1} 页 · 正在画…`
+  /* 字号是按**缩略图**定的：缩略图只有画布的 7%，字号给小了那儿根本看不清
+     （实测 40px 在缩略图里只剩 3px，像一团噪点）。120px 在缩略图里约 9px，
+     在画布上约 47px —— 两边都读得出。 */
+  const markup =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
+    `<rect x="0" y="0" width="${w}" height="${h}" fill="#F1F5F9"/>` +
+    `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" dominant-baseline="middle" ` +
+    `font-family="Microsoft YaHei, sans-serif" font-size="120" fill="#94A3B8">${label}</text>` +
+    `</svg>`
+  return {
+    id: uid('slide'),
+    background: '#F1F5F9',
+    transition: 'none',
+    elements: [{
+      id: uid('el'),
+      type: 'svg',
+      x: 0, y: 0, w, h,
+      rotation: 0, opacity: 1,
+      markup,
+    }],
+    notes: '',
+    name: `第 ${index + 1} 页`,
+  }
 }
 
 // tiny DOM helpers

@@ -26,6 +26,9 @@ export function healthHandler(ctx) {
       : await ctx.getConvert()
     const convertOk = skipConvert ? true : !!convert.ok
     const ai = pipeline.info()
+    /* 配图的事实只有一份：core/image-settings.mjs（网页配置 > 环境变量，且已
+       apply() 进进程环境）。以前这里写死 true，等于对前端谎报能力。 */
+    const images = ctx.imageSettings.capability()
     const spaIndex = `${config.staticDir}/index.html`
     const spaBuilt = fs.existsSync(spaIndex)
     const shellExists = fs.existsSync(config.shellFile)
@@ -53,9 +56,12 @@ export function healthHandler(ctx) {
          身份层在风格层**之上**（上游的优先级：brand 覆盖 style 的 fallback）。 */
       brands: brandSummaries(config.root),
       /* 素材能力：AI 配图要各厂商的 key（IMAGE_BACKEND），网络搜图免 key；
-         旁白默认 edge（免 key，要装 edge-tts）。 */
+         旁白默认 edge（免 key，要装 edge-tts）。
+         images 这份由 core/image-settings.mjs 出 —— 它是唯一口径，前端下拉与
+         features.images 都从这里读，不再各说各话。 */
       assets: {
-        imageBackend: String(process.env.IMAGE_BACKEND || ''),
+        imageBackend: images.backend,
+        images,
         imageSearch: true,
         narration: narrationCapability({ env: process.env }),
       },
@@ -72,9 +78,9 @@ export function healthHandler(ctx) {
         pptxNative: !!python.ok,
         htmlExport: convertOk && shellExists,
         decks: true,
-        /* 品牌与素材（图片 / 旁白） */
+        /* 品牌与素材（图片 / 旁白）：配图要真的选了后端且有 key 才算有。 */
         brands: brandSummaries(config.root).length > 0,
-        images: true,
+        images: images.ready,
         narration: true,
       },
       limits: {

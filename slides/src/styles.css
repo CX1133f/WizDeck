@@ -2880,6 +2880,26 @@ dialog.ed-aisettings input:focus {
   box-shadow: 0 0 0 3px rgb(47 128 237 / 0.16);
 }
 dialog.ed-aisettings input:disabled { opacity: 0.55; }
+/* 配图后端是个下拉，外观要跟上面两个输入框同一套，不能露出浏览器默认样式。 */
+dialog.ed-aisettings select {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 5px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+}
+dialog.ed-aisettings select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(47 128 237 / 0.16);
+}
+dialog.ed-aisettings select:disabled { opacity: 0.55; }
 .ed-aisettings-hint { display: block; margin-top: 4px; color: var(--ink-3); font-size: 11.5px; line-height: 1.5; }
 .ed-aisettings-msg { min-height: 19px; margin-top: 10px; color: var(--ink-2); font-size: 12.5px; line-height: 1.5; }
 .ed-aisettings-msg.is-ok { color: var(--success); }
@@ -2903,6 +2923,27 @@ dialog.ed-aisettings input:disabled { opacity: 0.55; }
 .ed-aisettings-actions button.ai-clear:hover { color: var(--danger); text-decoration: underline; }
 .ed-aisettings-actions button.ai-save { border: 0; background: var(--accent-solid); color: var(--accent-on); }
 .ed-aisettings-actions button.ai-save:hover { background: var(--accent-solid-hover); }
+/* 配图那半段：一条分隔线 + 自己的按钮组，看起来是「同一个框里的第二件事」，
+   不是第二个对话框。 */
+.ed-imgcfg {
+  margin: 18px 0 0;
+  padding: 4px 14px 14px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.ed-imgcfg > legend {
+  padding: 0 6px 0 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 700;
+}
+.ed-imgcfg .ed-aisettings-state { margin-top: 6px; }
+.ed-imgcfg label:first-of-type { margin-top: 10px; }
+.ed-aisettings-actions button.img-save { border: 0; background: var(--accent-solid); color: var(--accent-on); }
+.ed-aisettings-actions button.img-save:hover { background: var(--accent-solid-hover); }
+.ed-aisettings-actions button.img-clear { border-color: transparent; color: var(--danger); background: transparent; padding-left: 2px; }
+.ed-aisettings-actions button.img-clear:hover { color: var(--danger); text-decoration: underline; }
 
 /* ————— tables ————— */
 .wizdeck-el-table { overflow: visible; }
@@ -3500,7 +3541,9 @@ p.wd-gen-hint {
 .wd-card-list { margin: 0; padding-left: 17px; }
 .wd-card-list li { margin: 3px 0; line-height: 1.55; color: var(--ink); }
 /* 摘要框：它要装得下一段话，但也不能把下面的结论挤没了。 */
-.wd-card .gen-summary { min-height: 76px; margin-top: 0; }
+/* 页面摘要是一整段（上限 500 字），3 行的框只能看见开头，改一次要滚半天。
+   6 行 + 可以纵向拖高，是这个宽度下能读下段落的下限。 */
+.wd-card .gen-summary { min-height: 140px; margin-top: 0; }
 
 /* 关键结论：浅蓝底 + 右上角一小块装饰 —— 一眼就知道它是「结论」，
    不是「能改的东西」。 */
@@ -3534,15 +3577,26 @@ details.wd-card[open] .wd-card-toggle { transform: rotate(180deg); }
 
 /* 大纲抬头：标题 + 「几页 · 哪个模型」 + 回材料那一步 */
 .wd-outline-head {
+  /* 标题独占一行，元信息与「改材料」落在第二行。原来是一行 flex：右边
+     `flex:none` + 元信息 `nowrap`（模型名很长），于是标题被压到 min-content ——
+     而中文的 min-content 是**一个字**，就成了「九九乘/法表：/认识乘/法」。 */
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 10px;
+  row-gap: 3px;
   margin-bottom: 4px;
 }
-.wd-outline-title { font-size: 16px; font-weight: 700; color: var(--ink); }
-.wd-outline-headright { display: flex; align-items: center; gap: 8px; flex: none; }
-.wd-outline-meta { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+.wd-outline-title { flex: 1 1 100%; font-size: 16px; font-weight: 700; color: var(--ink); }
+.wd-outline-headright { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; }
+.wd-outline-meta {
+  font-size: 11.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .wd-gen-reedit {
   border: 1px solid var(--line);
   background: var(--surface);
@@ -3651,7 +3705,14 @@ details.wd-card[open] .wd-card-toggle { transform: rotate(180deg); }
   background: var(--surface);
   cursor: pointer;
 }
-.wd-outline-row .ol-kindwrap:focus-within { border-color: var(--accent-300); }
+.wd-outline-row .ol-kindwrap:focus-within {
+  /* 聚焦时**只有一圈**指示 —— 胶囊自己这一圈。
+     全局那条 `.wd-gen select:focus` 还会给下拉自己套一条 3px 蓝光晕，它落在
+     胶囊**里面**：两个蓝框套在一起、中间夹一段白，那就是「重影」。
+     胶囊是外层控件，聚焦指示归它一份，下拉自己那份关掉（见下面 .ol-kind:focus）。 */
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgb(47 128 237 / 0.16);
+}
 .wd-outline-row .ol-kindwrap .ol-kindicon { display: inline-flex; color: var(--accent-ink); }
 .wd-outline-row .ol-kindwrap .ol-kind {
   width: auto;
@@ -3663,7 +3724,18 @@ details.wd-card[open] .wd-card-toggle { transform: rotate(180deg); }
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-2);
+  /* 原生下拉自带系统外观（框线 + 系统箭头）。在胶囊里它等于第二层框，而且
+     那个箭头是系统画的，跟这套线稿不是一路 —— 关掉，箭头我们自己画。 */
+  appearance: none;
+  -webkit-appearance: none;
 }
+.wd-outline-row .ol-kindwrap .ol-kind:focus,
+.wd-outline-row .ol-kindwrap .ol-kind:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border-color: transparent;
+}
+.wd-outline-row .ol-kindwrap .ol-caret { display: inline-flex; flex: none; color: var(--ink-3); }
 .wd-outline-rowmeta {
   display: flex;
   align-items: center;
@@ -3673,6 +3745,22 @@ details.wd-card[open] .wd-card-toggle { transform: rotate(180deg); }
 .wd-outline-rowbtns { display: flex; gap: 3px; flex: none; margin-left: auto; }
 .wd-outline-row .ol-note { margin: 8px 0 0; font-size: 12px; min-height: 38px; }
 .wd-outline-row .ol-points { margin: 6px 0 0; font-size: 12.5px; line-height: 1.55; min-height: 54px; }
+
+/* 规划中刚流出来的那一页：**就是最终那套页卡**，只是控件还禁用着，写完统一
+   解禁。左边一道内阴影表示「这一页刚到」，比整张卡加底色轻；不再给它另一套
+   只读版式 —— 两套版式意味着结束那一下要换脸，用户会以为界面重画了一次。 */
+.wd-outline-row.is-live {
+  align-items: flex-start;
+  box-shadow: inset 2px 0 0 var(--accent-300);
+}
+.wd-planning-wait {
+  padding: 18px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
 /* 小贴士：这一页怎么写。暖色 = 提醒，不是错误。 */
 .wd-outline-tip {
   margin: 7px 0 0;
@@ -4297,14 +4385,21 @@ details.wd-card[open] .wd-card-toggle { transform: rotate(180deg); }
 }
 .wd-gen-uploads { display: flex; align-items: center; gap: 8px; }
 .wd-gen-upload {
+  /* 与下面的材料框 / 主题输入框 / 已上传的文件条同宽：这一栏里所有可操作的东西
+     都占满整栏，按钮不该缩成内容那么宽（实测 92px vs 249px）。 */
+  flex: 1;
+  min-width: 0;
+  text-align: center;
   font: inherit;
-  font-size: 12.5px;
+  /* 字号与内边距跟这一栏的输入框取同一套（.wd-gen input 是 13px / 8px 10px），
+     按钮才会和它们一样高 —— 实测原来差 1px。 */
+  font-size: 13px;
   font-weight: 600;
   color: var(--accent-ink);
   background: var(--accent-050);
   border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
   border-radius: 9px;
-  padding: 8px 12px;
+  padding: 8px 10px;
   cursor: pointer;
 }
 .wd-gen-upload:hover { background: var(--accent-100); }
@@ -4390,3 +4485,198 @@ details.wd-card[open] .wd-card-toggle { transform: rotate(180deg); }
 }
 .wd-decks-last span { font-size: 11.5px; color: var(--ink-3); }
 .wd-decks-hint { color: var(--ink-3); font-size: 12px; }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   外观精修 —— 对齐参考稿
+   ----------------------------------------------------------------------------
+   只动观感（颜色 / 圆角 / 阴影 / 间距），类名、DOM 层级、可点的东西一概不碰。
+   参考稿读下来是四件事，逐条落地：
+     ① 顶边一条品牌细线 —— 打开就认出是同一个产品；
+     ② 分区之间用「光」分隔，硬线退成一根头发丝；
+     ③ 缩略图是一张张卡片，当前页由暖橙点名 —— 蓝色从此只表示「选中了元素」，
+        两种状态不再抢同一种颜色；
+     ④ 工具与控件成组成形（描边小块、分段标签、浮起的控制条）：密度不变，
+        层级变清楚。
+   ========================================================================== */
+
+/* ————— ① 顶栏：品牌细线 + 浮起 ————— */
+.ed-topbar::before {
+  content: '';
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: 3px;
+  /* 蓝 → 暖橙 → 绿：和起始屏那团极光同一支色，只是压成一条线。 */
+  background: linear-gradient(90deg,
+    var(--accent) 0%, var(--blue) 30%, var(--warm) 62%, var(--success) 100%);
+  opacity: .85;
+  pointer-events: none;
+}
+/* 细线之外再加一层向下的软影：顶栏从此是「浮在工作台上面的一条」，
+   而不是一块贴死的白。 */
+.ed-topbar { box-shadow: 0 1px 0 var(--line), 0 8px 20px -14px rgb(20 30 45 / .28); }
+
+/* ————— ② 左右两栏内缘：一道光，不是一堵墙 ————— */
+.ed-rail { box-shadow: 10px 0 26px -22px rgb(20 30 45 / .55); }
+.ed-props { box-shadow: -10px 0 26px -22px rgb(20 30 45 / .55); }
+
+/* ————— ③ 缩略图列：目录 → 卡片 ————— */
+/* 列的底色往白里提一档：参考稿的目录列比画布地面更亮一点点，
+   「这里是一叠页」和「这里是工作台」就此分开。 */
+.ed-thumbs {
+  background: linear-gradient(180deg,
+    color-mix(in srgb, var(--chrome) 45%, var(--surface)) 0%, var(--chrome) 100%);
+}
+.ed-thumb {
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgb(20 30 45 / .07), 0 8px 18px -14px rgb(20 30 45 / .45);
+  transition: border-color 140ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+.ed-thumb:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  transform: translateY(-1px);
+  box-shadow: 0 2px 4px rgb(20 30 45 / .09), 0 12px 22px -14px rgb(20 30 45 / .5);
+}
+/* 当前页 = 暖橙。选中（多选）= 蓝。两套状态两种颜色，不再互相冒充。 */
+.ed-thumb.active {
+  border-color: var(--warm);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--warm) 55%, transparent),
+    0 10px 20px -14px rgb(242 153 74 / .8);
+}
+.ed-thumb.active:hover { border-color: var(--warm-deep); }
+/* 页码挪到左下角、做成一枚小徽标：缩略图右上角留给悬停时的那排操作。 */
+.ed-thumb-num {
+  top: auto;
+  bottom: 5px;
+  inset-inline-start: 5px;
+  font-size: 10.5px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  box-shadow: 0 1px 3px rgb(20 30 45 / .2);
+  font-variant-numeric: tabular-nums;
+}
+.ed-thumb.active .ed-thumb-num { background: var(--warm); color: var(--warm-on); }
+.ed-add-slide {
+  border-radius: 10px;
+  border-color: color-mix(in srgb, var(--line) 90%, var(--muted));
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+.ed-add-slide:hover {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  color: var(--accent-ink);
+  background: var(--accent-050);
+}
+
+/* ————— ④ 画布地面：点阵退到背景里 ————— */
+.ed-canvas-wrap {
+  background:
+    /* 上方一团极淡的光，页面摆在中轴上时最像「放在桌上」。 */
+    radial-gradient(120% 70% at 50% -8%,
+      color-mix(in srgb, var(--surface) 62%, transparent), transparent 62%),
+    radial-gradient(circle at 1px 1px,
+      color-mix(in srgb, var(--grid-dot) 72%, transparent) 1px, transparent 0) 0 0 / 24px 24px,
+    linear-gradient(180deg,
+      color-mix(in srgb, var(--chrome) 50%, var(--surface)) 0%, var(--chrome) 100%);
+}
+
+/* ————— ⑤ 右栏标签：下划线页签 → 分段控件 ————— */
+.ed-props-tabs {
+  gap: 4px;
+  padding: 10px;
+  background: color-mix(in srgb, var(--chrome) 55%, var(--surface));
+}
+.ed-props-tab {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 5px 12px;
+  transition: background 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+.ed-props-tab:hover { color: var(--ink); background: color-mix(in srgb, var(--surface) 55%, transparent); }
+.ed-props-tab.is-on {
+  color: var(--accent-ink);
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: 0 1px 3px rgb(20 30 45 / .12);
+}
+.ed-props-body { padding: 16px 14px 20px; }
+
+/* 行有归属：悬停时整行浮起一点，读「这一行属于哪一项」不用左右扫。 */
+.ed-row {
+  margin: 0 -6px 6px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  transition: background 120ms ease;
+}
+.ed-row:hover { background: color-mix(in srgb, var(--chrome) 70%, transparent); }
+.ed-hint {
+  border: 1px dashed var(--line);
+  background: color-mix(in srgb, var(--chrome) 70%, var(--surface));
+}
+.ed-hint code {
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 1px 5px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+/* ————— ⑥ 画布右下角：控制条是一整块托盘 ————— */
+.ed-zoombar {
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(20 30 45 / .08), 0 10px 24px -16px rgb(20 30 45 / .7);
+}
+.ed-zoomlabel {
+  background: var(--chrome-2);
+  border-radius: 999px;
+  padding: 3px 6px;
+  color: var(--ink-2);
+}
+.ed-present-pill {
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(20 30 45 / .08), 0 10px 24px -16px rgb(20 30 45 / .7);
+}
+
+/* ————— ⑦ 顶栏工具：平铺，不带边框 ————— */
+/* 参考稿那条工具行是描边小块，但压平更好读：常态没有框，只在悬停时给一层浅蓝底。 */
+.ed-insert > .ed-btn:hover,
+.ed-insert > .ed-dropdown > .ed-btn:hover { background: var(--accent-050); color: var(--ink); }
+.ed-insert > .ed-btn:active,
+.ed-insert > .ed-dropdown > .ed-btn:active { background: var(--accent-100); }
+
+/* ————— ⑧ 主操作统一品牌蓝 ————— */
+/* 「保存」已经是蓝药丸，其余主按钮却还是墨色：同一个动作层级不该有两种颜色。
+   两半都用 token（不写死白字），主题翻转时仍然成对。 */
+.ed-btn-primary {
+  background: var(--accent-solid);
+  color: var(--accent-on);
+  box-shadow: 0 1px 2px rgb(20 30 45 / .16), 0 8px 18px -12px rgb(36 112 207 / .9);
+}
+.ed-btn-primary:hover { background: var(--accent-solid-hover); color: var(--accent-on); }
+.ed-btn-primary:active { background: var(--accent-solid-hover); color: var(--accent-on); }
+
+/* ————— ⑨ 滚动条：细、圆、随主题 ————— */
+.ed-rail-body, .ed-thumbs, .ed-props-body, .wd-gen-log, .ed-decks-body {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink-3) 55%, transparent) transparent;
+}
+.ed-rail-body::-webkit-scrollbar, .ed-thumbs::-webkit-scrollbar,
+.ed-props-body::-webkit-scrollbar, .wd-gen-log::-webkit-scrollbar,
+.ed-decks-body::-webkit-scrollbar { width: 9px; height: 9px; }
+.ed-rail-body::-webkit-scrollbar-track, .ed-thumbs::-webkit-scrollbar-track,
+.ed-props-body::-webkit-scrollbar-track, .wd-gen-log::-webkit-scrollbar-track,
+.ed-decks-body::-webkit-scrollbar-track { background: transparent; }
+.ed-rail-body::-webkit-scrollbar-thumb, .ed-thumbs::-webkit-scrollbar-thumb,
+.ed-props-body::-webkit-scrollbar-thumb, .wd-gen-log::-webkit-scrollbar-thumb,
+.ed-decks-body::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink-3) 55%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+.ed-rail-body::-webkit-scrollbar-thumb:hover, .ed-thumbs::-webkit-scrollbar-thumb:hover,
+.ed-props-body::-webkit-scrollbar-thumb:hover, .wd-gen-log::-webkit-scrollbar-thumb:hover,
+.ed-decks-body::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ink-3) 85%, transparent);
+  background-clip: padding-box;
+}

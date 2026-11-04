@@ -25,6 +25,9 @@
  * call sites that branch on it (quota vs. key vs. missing Python).
  */
 
+/* SSE 切分：只扫新到的字节（done 事件带整份文档时，从头扫是平方级的）。 */
+import { createSseSplitter } from './sse.ts'
+
 export const DEFAULT_API_BASE = '/api/v1'
 
 /** Build-time override; empty means same-origin. */
@@ -221,6 +224,8 @@ export interface ServerStatus {
   assets?: {
     /** 配置了图像服务的后端名（IMAGE_BACKEND）；空 = 没配，AI 配图会跳过 */
     imageBackend?: string
+    /** 配图的事实（后端 / 是否有 key / 为什么不能用）—— 与 /settings/image 同源 */
+    images?: ImageSettingsState
     imageSearch?: boolean
     narration?: { ok: boolean; provider: string; voice: string; reason: string }
   }
@@ -266,6 +271,7 @@ interface HealthPayload {
   /** 素材能力（配图 / 旁白） */
   assets?: {
     imageBackend?: string
+    images?: ImageSettingsState
     imageSearch?: boolean
     narration?: { ok: boolean; provider: string; voice: string; reason: string }
   }
@@ -372,6 +378,95 @@ export async function clearAiSettings(): Promise<AiSettingsState> {
 /** 用 draft 值测试连接；密钥留空时服务端沿用已保存 / 环境里的那一把。 */
 export async function testAiConnection(input: AiSettingsInput): Promise<AiConnectionTest> {
   const r = await json<{ ok: boolean; test: AiConnectionTest }>('/settings/ai/test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  }, TIMEOUT.ai_test)
+  return r.test
+}
+
+/* ── 配图配置（AI 配图的后端；密钥同样只在保存这一刻经过页面） ──────────── */
+
+export interface ImageBackendOption {
+  name: string
+  label: string
+  /** 这一家的密钥写在哪个环境变量里（前端据此说「请填写 QWEN_API_KEY」） */
+  keyEnv: string
+  defaultModel: string
+  defaultBaseUrl: string
+  /** 空 = 这个后端没有免生成的探针，只能真跑一稿才知道 */
+  probe: string
+  /** 这一档只认这些模型名（上游的白名单）；空 = 不限（OpenAI 兼容网关各家长得不一样） */
+  supportedModels?: string[]
+}
+
+export interface ImageSettingsState {
+  backend: string
+  label: string
+  configured: boolean
+  /** 选了后端 **且** 有 key —— 只有这个为真时 AI 配图才会真的发生 */
+  ready: boolean
+  source: 'web' | 'env' | 'none'
+  keySet: boolean
+  keyEnv?: string
+  baseUrl?: string
+  model?: string
+  reason: string
+  canConfigure: boolean
+  lockedReason?: string
+  backends: ImageBackendOption[]
+  savedBackend: string
+  savedBaseUrl: string
+  savedModel: string
+  updatedAt?: string
+  defaultBaseUrl?: string
+  defaultModel?: string
+}
+
+export interface ImageSettingsInput {
+  backend: string
+  baseUrl?: string
+  model?: string
+  /** 留空 = 沿用服务端为**同一个后端**保存的 / 环境变量里的密钥 */
+  apiKey?: string
+}
+
+export interface ImageProbeResult {
+  ok: boolean
+  backend: string
+  baseUrl: string
+  model: string
+  ms: number
+  note: string
+}
+
+interface ImageSettingsPayload {
+  ok: boolean
+  settings: ImageSettingsState
+}
+
+export async function getImageSettings(): Promise<ImageSettingsState> {
+  const r = await json<ImageSettingsPayload>('/settings/image', { method: 'GET' }, TIMEOUT.settings)
+  return r.settings
+}
+
+export async function saveImageSettings(input: ImageSettingsInput): Promise<ImageSettingsState> {
+  const r = await json<ImageSettingsPayload>('/settings/image', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  }, TIMEOUT.settings)
+  return r.settings
+}
+
+export async function clearImageSettings(): Promise<ImageSettingsState> {
+  const r = await json<ImageSettingsPayload>('/settings/image', { method: 'DELETE' }, TIMEOUT.settings)
+  return r.settings
+}
+
+/** 免生成的鉴权探针：服务端故意发一个空提示词，只换一句「key 对不对」。 */
+export async function probeImageSettings(input: ImageSettingsInput): Promise<ImageProbeResult> {
+  const r = await json<{ ok: boolean; test: ImageProbeResult }>('/settings/image/test', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
@@ -525,9 +620,11 @@ export function generateOutline(req: OutlineRequest): Promise<OutlineResult> {
   return post<OutlineResult>('/outlines', outlineBody(req), TIMEOUT.outline)
 }
 
-/** 第 1 阶段 · 流式事件：stage（开始规划）/ progress（已收到多少字）/ done / error。 */
+/** 第 1 阶段 · 流式事件：stage（开始规划）/ progress（已收到多少字）/
+ *  outline-page（**有一页写完了**，带那一页）/ outline-restart（上游重来了，之前那几页作废）/
+ *  done / error。 */
 export interface OutlineEvent {
-  type: 'stage' | 'progress' | 'done' | 'error'
+  type: 'stage' | 'progress' | 'outline-page' | 'outline-restart' | 'done' | 'error'
   [key: string]: unknown
 }
 
@@ -574,9 +671,23 @@ export async function generateOutlineStream(
   }
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
-  let buf = ''
-  let done: OutlineResult | null = null
-  let failure: { error?: string; detail?: string } | null = null
+  /* ★ 切分交给 sse.ts：done 事件里带着**整份文档**（配图时几 MB）。
+     切分方式有讲究 —— 事件内容一旦一直拼在同一个字符串里，每次读块都要把
+     这条越来越长的拼接串拉平，代价随「块数 × 长度」涨（实测同一条 3MB 事件
+     分 1KB 块到达：从头扫 1757 ms ｜ 分段攒 1 ms）。 */
+  /* 结果放在 holder 里：赋值发生在回调里，用局部变量的话 TypeScript 的
+     控制流分析会把它收窄成 never。 */
+  const holder: { done: OutlineResult | null; failure: { error?: string; detail?: string } | null } = { done: null, failure: null }
+  const splitter = createSseSplitter((chunk) => {
+    const line = chunk.split('\n').find((l) => l.startsWith('data: '))
+    if (!line) return
+    let ev: OutlineEvent | null = null
+    try { ev = JSON.parse(line.slice(6)) } catch { ev = null }
+    if (!ev) return
+    if (ev.type === 'done') holder.done = ev as unknown as OutlineResult
+    else if (ev.type === 'error') holder.failure = ev as any
+    onEvent(ev)
+  })
   try {
     while (true) {
       /* 只把**读流**这一步包起来：onEvent 是界面的回调，它自己抛错不该被
@@ -592,30 +703,14 @@ export async function generateOutlineStream(
       }
       const { value, done: fin } = piece
       if (fin) break
-      buf += decoder.decode(value, { stream: true })
-      let cut = buf.indexOf('\n\n')
-      while (cut >= 0) {
-        const chunk = buf.slice(0, cut)
-        buf = buf.slice(cut + 2)
-        const line = chunk.split('\n').find((l) => l.startsWith('data: '))
-        if (line) {
-          let ev: OutlineEvent | null = null
-          try { ev = JSON.parse(line.slice(6)) } catch { ev = null }
-          if (ev) {
-            if (ev.type === 'done') done = ev as unknown as OutlineResult
-            else if (ev.type === 'error') failure = ev as any
-            onEvent(ev)
-          }
-        }
-        cut = buf.indexOf('\n\n')
-      }
+      splitter.push(decoder.decode(value, { stream: true }))
     }
   } finally {
     clearTimeout(guard)
   }
-  if (failure) throw new ApiError(failure.detail || '规划没有成功', failure.error || 'outline-failed')
-  if (!done) throw new ApiError('规划流没有给出结果', 'stream-empty')
-  return done
+  if (holder.failure) throw new ApiError(holder.failure.detail || '规划没有成功', holder.failure.error || 'outline-failed')
+  if (!holder.done) throw new ApiError('规划流没有给出结果', 'stream-empty')
+  return holder.done
 }
 
 /* ── 第 2 阶段：大纲 → 课件 ───────────────────────────────────────────── */
@@ -693,9 +788,13 @@ export interface NativeDeckInfo {
 
 /** 设计路线流式事件：服务端逐条推，界面逐条显示在右栏。 */
 export interface DesignEvent {
-  type: 'stage' | 'gate-repair' | 'roster-repair' | 'pm-log' | 'page-start' | 'page-retry' | 'page-progress' | 'page-invalid' | 'page-ok' | 'page-skipped' | 'page-error' | 'done' | 'error'
+  type: 'stage' | 'gate-repair' | 'roster-repair' | 'pm-log' | 'page-start' | 'page-retry' | 'page-progress' | 'page-invalid' | 'page-ok' | 'page-skipped' | 'page-error' | 'page-thinking-upgrade' | 'done' | 'error'
   /** 逐页设计阶段的并发页数（只有 design 阶段带） */
   concurrency?: number
+  /** page-ok 才有：**这一页画完的 SVG** —— 前端拿它当场渲染，不必等整稿。 */
+  svg?: string
+  /** page-ok 才有：这一页的标题（预览页用它当名字）。 */
+  title?: string
   [key: string]: unknown
 }
 
@@ -741,9 +840,20 @@ export async function designDeckStream(
   }
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
-  let buf = ''
-  let done: any = null
-  let failure: { error?: string; detail?: string } | null = null
+  /* 同上：done 事件带的是**整份文档**（配图时几 MB）—— 切分交给 sse.ts
+     （为什么不能自己从头扫，见 sse.ts 里的实测数据）。 */
+  /* 同上：结果放在 holder 里（回调里的赋值不会被 TypeScript 的控制流分析看见）。 */
+  const holder: { done: any; failure: { error?: string; detail?: string } | null } = { done: null, failure: null }
+  const splitter = createSseSplitter((chunk) => {
+    const line = chunk.split('\n').find((l) => l.startsWith('data: '))
+    if (!line) return
+    let ev: DesignEvent | null = null
+    try { ev = JSON.parse(line.slice(6)) } catch { ev = null }
+    if (!ev) return
+    if (ev.type === 'done') holder.done = ev
+    else if (ev.type === 'error') holder.failure = ev as any
+    onEvent(ev)
+  })
   while (true) {
     /* 同上：只有读流失败才说「连接断了」，别把界面回调的错也算到它头上。 */
     let piece: ReadableStreamReadResult<Uint8Array>
@@ -754,25 +864,10 @@ export async function designDeckStream(
     }
     const { value, done: fin } = piece
     if (fin) break
-    buf += decoder.decode(value, { stream: true })
-    let cut = buf.indexOf('\n\n')
-    while (cut >= 0) {
-      const chunk = buf.slice(0, cut)
-      buf = buf.slice(cut + 2)
-      const line = chunk.split('\n').find((l) => l.startsWith('data: '))
-      if (line) {
-        let ev: DesignEvent | null = null
-        try { ev = JSON.parse(line.slice(6)) } catch { ev = null }
-        if (ev) {
-          if (ev.type === 'done') done = ev
-          else if (ev.type === 'error') failure = ev as any
-          onEvent(ev)
-        }
-      }
-      cut = buf.indexOf('\n\n')
-    }
+    splitter.push(decoder.decode(value, { stream: true }))
   }
-  if (failure) throw new ApiError(failure.detail || '生成失败', failure.error || 'stream-failed')
+  const done = holder.done
+  if (holder.failure) throw new ApiError(holder.failure.detail || '生成失败', holder.failure.error || 'stream-failed')
   if (!done) throw new ApiError('生成流没有给出结果', 'stream-empty')
   const designed = done.designed || {}
   return {

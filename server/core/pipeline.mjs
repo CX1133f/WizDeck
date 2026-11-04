@@ -15,8 +15,10 @@ import { completeJson, DEFAULT_TIMEOUT_MS, resolveProvider, thinkingBody } from 
 import { sanitizeDeck, THEMES, systemPrompt, deckUserPrompt } from './build-deck.mjs'
 import {
   strategistSystemPrompt, strategistUserPrompt, planFromModel, strategistError, loadVisualStyles,
+  liveOutlinePage,
 } from './strategist.mjs'
-import { iconLibraries } from './icon-catalog.mjs'
+import { createPlanPageScanner } from './plan-stream.mjs'
+import { iconLibraries, iconVocabulary, iconConceptTable } from './icon-catalog.mjs'
 
 /** 主题预设白名单：不认识的按「用编辑器默认主题」处理。 */
 export function normalizeTheme(theme) {
@@ -83,6 +85,14 @@ export function createPipeline(config = {}) {
       visualStyles: loadVisualStyles(root),
       /* 上游的图标库：规划期选一个风格库，图标名按库里的真实文件名校验。 */
       iconLibraries: iconLibraries(root),
+      /* 每个库一份**真实存在**的名字样本：模型照着挑就不会写出一个别的库的叫法
+         （上游硬规矩：四个库的图标名不可互换；实测模型照抄骨架的 tabler-filled，
+         却写了 tabler-outline 才有的 target/chart-bar/trending-up，十页图标被剔光）。 */
+      iconVocabulary: iconVocabulary(root),
+      /* 每个库一份「抽象词 → 本库真名」对照：上游的图标库存的是**能画出来的
+         东西**，`multiply`/`row`/`grid` 这类抽象词四个库里都不存在（实测逐个
+         核过）。模型照着这张表写，第一次就写对 —— 不用宿主事后替它换画法。 */
+      iconConcepts: iconConceptTable(root),
       style: input.style || '',
       /* 品牌身份层（brand 工作区）：与 style 叠加，身份值优先。 */
       brandBrief: input.brandBrief || '',
@@ -96,13 +106,36 @@ export function createPipeline(config = {}) {
       date: input.date || new Date().toISOString().slice(0, 10),
     }
     const messages = [
-      { role: 'system', content: strategistSystemPrompt({ style: input.styleBrief, anchors: input.anchors, visualStyles: ctx.visualStyles, iconLibraries: ctx.iconLibraries, brandBrief: ctx.brandBrief, images: ctx.images }) },
+      { role: 'system', content: strategistSystemPrompt({ style: input.styleBrief, anchors: input.anchors, visualStyles: ctx.visualStyles, iconLibraries: ctx.iconLibraries, iconVocabulary: ctx.iconVocabulary, iconConcepts: ctx.iconConcepts, brandBrief: ctx.brandBrief, images: ctx.images }) },
       { role: 'user', content: strategistUserPrompt({ ...input, pages }) },
     ]
     let last = null
     /* 进度回调：这一阶段可能要好几分钟（推理模型先「想」再写整份计划）。
        有它，界面才能说「还在动，已收到多少字」，而不是一个不动的按钮。 */
     const onProgress = typeof input.onProgress === 'function' ? input.onProgress : null
+    /* ★ 增量：模型逐页写计划，每写完一页就把那一页交出去（界面当场显示）。
+       扫描器读的是**流式原文**，不改上游的提示词，也不改 JSON 的形状。
+       onReset 是给重试用的：上游重发一次（传输层重试 / 校验不过后的第二轮），
+       之前交出去的那几页要作废，否则用户会看到同一页出现两次。 */
+    const onPage = typeof input.onPage === 'function' ? input.onPage : null
+    /* 序号按**推出去的页**数（不是原文里的页号）：没标题的页会被丢掉（与
+       parsePlan 同一口径），用原文页号会在中间留一个空洞 —— 界面上的「第几页」
+       会对不上。 */
+    let liveIndex = 0
+    const scanner = createPlanPageScanner({
+      onPage: (raw) => {
+        if (!onPage) return
+        const page = liveOutlinePage(raw, liveIndex)
+        if (!page) return
+        const index = liveIndex
+        liveIndex += 1
+        onPage(page, index)
+      },
+      onReset: () => {
+        liveIndex = 0
+        if (typeof input.onReset === 'function') input.onReset()
+      },
+    })
     for (let attempt = 0; attempt <= 1; attempt++) {
       if (attempt > 0 && last && last.errors.length) {
         messages.push({ role: 'assistant', content: JSON.stringify(last.plan || {}) })
@@ -121,6 +154,8 @@ export function createPipeline(config = {}) {
         r = await completeJson(p, messages, {
           timeoutMs: timeouts.outline,
           onProgress,
+          /* 原文回调：逐页提取靠它。传的是「到目前为止的全文」快照。 */
+          onText: (text, meta) => scanner.push(text, meta),
           /* 「要不要先想」：这一阶段是**决定讲什么**，想得深有用；但带 thinking 的
              模型会把它三分之二的时间花在「想」上（实测 9 页 107.9 秒 vs 37.5 秒）。
              auto = 不带这个字段，让模型按自己的默认来。 */

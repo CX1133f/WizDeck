@@ -42,6 +42,11 @@ def main(argv: list[str] | None = None) -> int:
                          "`../images/x.png` relative to the owning SVG and "
                          "requires the result to stay inside the project root.")
     ap.add_argument("--transition", default="none")
+    ap.add_argument("--doc-title", default="",
+                    help="Write this into the package's dc:title (document "
+                         "property). Upstream leaves dc:title blank unless "
+                         "metadata is supplied, and the reader then falls back "
+                         "to a generic name.")
     ap.add_argument("--notes-file", default="",
                     help="JSON file mapping SVG stem → speaker notes markdown")
     args = ap.parse_args(argv)
@@ -82,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
             native_objects=args.native_objects,
             notes=notes,
             enable_notes=True,
+            doc_metadata=({"title": args.doc_title} if args.doc_title else None),
             verbose=False,
         )
     except Exception as exc:  # 把转换器的异常原样交给桥，不吞

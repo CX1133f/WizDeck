@@ -1267,6 +1267,14 @@ export class PropsPanel {
       this.mutate(el.id, (e) => { (e as TextElement).align = v as TextElement['align'] }, true)))
     this.row('V-align', this.select(['top', 'middle', 'bottom'], el.valign, (v) =>
       this.mutate(el.id, (e) => { (e as TextElement).valign = v as TextElement['valign'] }, true)))
+    /* 文字方向放在对齐之后、行距之前：它决定上面两个对齐说的是哪根轴，也决定
+       导出后 PowerPoint 里是横排还是竖排文本框（bodyPr vert="eaVert"）。 */
+    this.row('Writing direction', this.select(['horizontal', 'vertical'], el.vertical ? 'vertical' : 'horizontal', (v) =>
+      this.mutate(el.id, (e) => {
+        const tx = e as TextElement
+        if (v === 'vertical') tx.vertical = true
+        else delete tx.vertical
+      }, true)))
     this.row('Line height', this.number(el.lineHeight, 0.05, (v, fin) =>
       this.mutate(el.id, (e) => { (e as TextElement).lineHeight = Math.max(v, 0.5) }, fin)))
 

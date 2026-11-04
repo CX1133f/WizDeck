@@ -149,6 +149,7 @@ server/
     styles.mjs         ppt-master 的 style 工作区目录（14 套，方法层）
     brands.mjs         ppt-master 的 brand 工作区目录（21 家，身份层；brand 覆盖 style）
     images.mjs         图片规划与取图：§VIII 清单 / 图片池 / SVG 引用硬规则
+    image-settings.mjs 配图后端配置：落盘 → 注入进程环境 → 能力口径 → 免生成探针
     narration.mjs      旁白能力判定 + 上游 audio/manifest.json 读回
     summarize.mjs      材料归一 + 表格/图表数据解析器
     build-deck.mjs     大纲/模型输出 → compact 课件（版式、画框、降级）
@@ -182,6 +183,10 @@ server/
 | PUT | `/settings/ai` | 保存网页模型配置（`apiKey` 留空 = 沿用旧密钥） |
 | DELETE | `/settings/ai` | 清除网页配置，回落到环境变量 / 未配置 |
 | POST | `/settings/ai/test` | 用草稿值测试上游连通性 |
+| GET | `/settings/image` | 配图后端与能力（`backend/label/ready/source/keySet/reason/backends[]`）；**不回密钥** |
+| PUT | `/settings/image` | 保存配图配置，并**立刻注入进程环境**（`apiKey` 留空 = 沿用同一家旧密钥） |
+| DELETE | `/settings/image` | 清除配图配置，环境变量原样还原 |
+| POST | `/settings/image/test` | 免生成的鉴权探针：故意发空提示词，只换一句「这把 key 认不认」 |
 | POST | `/outlines` | 材料/主题 → **ppt-master 的规划产物**：摘要 + 可编辑大纲 + `design_spec.md` / `spec_lock.md` + 机器可读 `plan` |
 | POST | `/outlines/stream` | 同上，SSE 推「开始规划 / 已收到多少字 / 规划好了 / 出错了」——第 1 阶段要好几分钟，界面得看得见它在动 |
 | POST | `/decks` | 大纲 → **compact** 课件并入库；或直接存一份 `doc`（不经模型） |
@@ -216,6 +221,37 @@ server/
 `source` 是 `host | web | env | none`。`POST /settings/ai/test` 接收同样的字段，
 用草稿值调一次上游；它也不回密钥。写操作要求同源（或 `WIZDECK_CORS_ORIGINS`
 白名单），避免跨站页面改掉模型配置。
+
+### 配图配置：`GET/PUT/DELETE /settings/image`
+
+```jsonc
+// PUT 请求；apiKey 留空 = 沿用**同一个后端**已保存的密钥（换一家就得重填）
+{ "backend": "qwen", "apiKey": "sk-…", "baseUrl": "", "model": "" }
+
+// 响应（任何情况下都不含密钥）
+{ "ok": true, "settings": {
+  "backend": "qwen", "label": "阿里 Qwen-Image（百炼 / DashScope）",
+  "configured": true, "ready": true, "source": "web", "keySet": true,
+  "baseUrl": "https://dashscope.aliyuncs.com/api/v1", "model": "qwen-image-2.0-pro",
+  "reason": "AI 配图已就绪", "canConfigure": true,
+  "backends": [ { "name": "qwen", "keyEnv": "QWEN_API_KEY", "probe": "dashscope" } ]
+} }
+```
+
+为什么要这一层：AI 配图是上游 `image_gen.py` 干的，而它**只认环境变量**，
+`core/images.mjs` 那道闸门读的也是进程环境 —— 以前必须「先 export 三行再起服务」，
+重启即失效。保存成功后 `apply()` 把 `IMAGE_BACKEND` 与 `<前缀>_API_KEY / _BASE_URL /
+_MODEL` 写进进程环境，上游脚本与宿主从此看见同一份事实。优先级与模型配置一致：
+**网页 > 环境变量**；`DELETE` 只抹自己写进去的那几个键，部署方 export 的原样留着。
+
+登记表里 `qwen` 的默认地址是**国内百炼**（`dashscope.aliyuncs.com/api/v1`）：上游
+`backend_qwen.py` 的默认端点是国际站，大陆 key 打过去实测 401 —— 宿主把默认值换成
+能用的那个，而不是让用户自己去查该填哪一行。
+
+`POST /settings/image/test` 一次图都不生成：它发一个空提示词，让服务端在「鉴权之后、
+生成之前」就报错。400/422 = key 可用；401/403 = 密钥被拒；404 = 地址对但没这条路径
+（多半是账号没开通图像生成）。没有探针形状的后端（gemini / zhipu / volcengine）
+如实回 501，不假装测过。
 
 #### 上游怎么调（两件必须知道的事）
 
@@ -362,7 +398,7 @@ style，模型**不选 HEX、不选字号**；散文里的色彩倾向只进提�
   "brand": "gov-blue|",                 // 可选：ppt-master 的 brand 工作区（身份层）
   "images": "off|ai|web|auto",          // 可选：取图方式（默认 off）
   "narration": { "enabled": false, "provider": "edge", "voice": "…" },
-  "thinking": "on|off|auto",                  // 可选：要不要让模型先想（覆盖 WIZDECK_AI_THINKING_DESIGN；实测这一段别关）
+  "thinking": "on|off|auto",                  // 可选：要不要让模型先想（覆盖 WIZDECK_AI_THINKING_DESIGN；默认关，画不出来会自动升级成「想得深」）
   "size": { "width": 1920, "height": 1080 },
   "language": "zh-Hans",                 // 可选：进 spec 的 primary_language
   "plan": { … }                          // 可选：第 1 阶段拿到的 plan
@@ -430,7 +466,10 @@ fallback，方法与证据纪律归 style，style 永远不提供结构**。品�
 类型（ai→Illustration / web→Photograph / user→Image / placeholder→Placeholder）。
 
 **降级**：没配 `IMAGE_BACKEND`（AI 配图要各厂商的 key）时宿主先自己判一次，直接跳过
-取图并记 warning，不会跑一遍再失败；网络搜图免 key，可直接用。
+取图并记 warning，不会跑一遍再失败。这一份配置现在**可以在网页里改**（见上面
+「配图配置」一节，保存即注入进程环境），不必再靠启动 shell 的 export。网络搜图免
+key，但走的是 openverse / wikimedia 两个公共源 —— 部署到访问不到它们的环境里时，
+`images: "web"` 会一张张失败并记进 warnings（那种环境下用 `ai`）。
 
 #### 旁白（`core/narration.mjs`）
 
@@ -515,8 +554,8 @@ JSON 载荷），编译后包里真的有 `<a:tbl>` 与图表部件（含可编�
 page-error / done / error`；`stage` 的取值与上游步骤对齐：`design / notes / finalize /
 final-gate / export / readback`。
 
-**第 2 阶段是并发画的。** 每页一次模型调用（实测 100~300 秒），各页之间没有依赖，
-所以默认 3 页同时画（`WIZDECK_DESIGN_CONCURRENCY`）。三件事因此与串行版不同：
+**第 2 阶段是并发画的。** 每页一次模型调用（开思考时实测 600~900 秒，关思考后 15~50 秒），
+各页之间没有依赖，所以默认 3 页同时画（`WIZDECK_DESIGN_CONCURRENCY`）。三件事因此与串行版不同：
 
 - **产顺序仍按大纲**。并发下完成顺序不等于页序，合并时按页号来。
 - **跨页一致性靠全篇锚点**，不靠「上一页用了什么」——那条链在并发下不存在了。
@@ -537,25 +576,61 @@ SVG 一起重新编号（两步改名，避免撞名）。
 20/30/46/80/220，一个都对不上。模型照这条规则做，写出的中间值必然越界，于是每一页都被
 打回重做一次（一次真实调用 ≈300 秒）。现在只给「哪一档干什么」，模型照抄即可。
 
-### 第 1 阶段要不要让模型先想
+### 两个阶段要不要让模型先想
 
 `thinking` 有三个取值：`on` / `off` / `auto`（`auto` = 不带这个字段，让端点按自己的
 默认来）。两个阶段各有一个旋钮 —— 配置上是 `WIZDECK_AI_THINKING_OUTLINE` /
 `WIZDECK_AI_THINKING_DESIGN`，请求体里也可以用 `thinking` 单独指定（请求级覆盖配置，
 非法取值回落到配置）。
 
-**两个阶段方向相反，别搞反：**
+**现在两个阶段都默认关**，而且都有「保险」：快路径画不出来时自动升级成「想得深」再问一次。
 
 - **第 1 阶段（规划）默认关。** 实测 9 页大纲思考开 107.9 秒、思考关 35.0 秒（3.1 倍）；
   在用户自己那个模型（qwen3.8-27b）上是 147.5 秒 vs 37.5 秒（**3.9 倍**）。两版的页型
   种类、每页节奏、听众变化、页间关系完全一样，输出 token 从 6939 降到 1955。
   **保险**：快路径先走，**第一轮没过校验就自动升级成「想得深」再问一次** ——
   难搞的材料不会因为默认关思考而变成死路。显式要 `auto` / `on` 的，两轮都不改。
-- **第 2 阶段（逐页画版面）别关。** 那是照着合同执行，关掉思考后模型自检变弱，
-  版面几何大量越界 —— 实测 3 页里 2 页被打回跳过，整稿编译失败。
+- **第 2 阶段（逐页画版面）现在也默认关**（**这一条是 2026-11-03 改的**）。早先的结论
+  是「别关」（实测 3 页里 2 页被打回跳过），但那是在**两个前提都不成立**的情况下测的：
+  ①**上游的警告被宿主当成了错误** —— 于是「同一段被拆成并列 `<text>`」这种建议也变成
+  一次整页重问；②**版面越界没有就地修** —— 于是差一点的越界也变成一次整页重问。
+  这两处修好之后，在用户自己的 qwen3.8-27b 上实测（5 页 · 并发 3 · 真模型）：
+
+  | 第 2 阶段 | 墙钟 | 产出 | 打回 |
+  |---|---|---|---|
+  | 思考 auto（原来） | **1609 秒** | **2/5 页**（3 页撞 900 秒超时被丢掉） | 1 |
+  | 思考 off（现在） | **59 秒** | **5/5 页** | 2 |
+
+  开着思考时模型一画就是 600~900 秒，而逐页预算是 900 秒 —— 慢的页直接撞超时被丢掉。
+  「快」不只是快，是**能出得来**。
+  **保险**：关思考这条路走不通时（这一页画不合格），会**自动升级成「想得深」再画一遍**
+  （`design.mjs` 的 `thinkModes`）—— 慢，但这一页不会丢。
 
 端点不认 `enable_thinking` 时（报 400/422），`ai.mjs` 会**自动摘掉这个字段重问一次**，
 模型就按它自己的默认来（该思考的照思考）。只退一次，不会变成无休止的重试。
+
+### 打回之前先就地修（省掉整页重问）
+
+第 2 阶段每一页都要调一次模型，**一次打回就是一次整页重问**（几百秒）。所以在把
+「重问」当成唯一解法之前先问一句：**这个错能不能本地修掉？** 现在有三处（改动都会写进
+这一页的 warnings，不静默）：
+
+- **颜色与字号越界**（`theme.mjs` 的 `repairSvg`）：差一点的越界（颜色距离 ≤26、字号
+  相对差 ≤16%）换成**最近的合法值**；上游没登记的 `font-*` / `text-*` 属性直接删掉
+  （上游自己说那些「导出时会忽略」—— 留着只会让整页被打回）。差得远的仍然回喂给模型
+  自己改（换色会改掉版面意思）。
+- **版面越界**（`svg-bounds.mjs`）：根模块声明的 `data-pptx-bounds` 装不下它自己画的字，
+  就把边界扩到刚好装下 —— 那是**纯元数据改动**（画面一个像素不动），而「重排文字」要
+  模型再写一遍整页。上游给的修法就是这个（"expand the root module bounds into available
+  non-overlapping space"）。扩过去会压到旁边的根模块、或者内容已经越过画布时不修
+  （那是真排错了，交给模型）。
+- **上游的「建议」不该变成「错误」**：上游报告分三类 —— `blocking`（错误）、
+  `introduced`（**警告**）、`inherited`（继承来的），它自己的 CLI 写着「Warnings are
+  advisory … only errors make the command exit with status 1」。早先宿主把 `introduced`
+  也当错误，于是**每一条上游警告都变成一次整页重问**（实测 5 页里 4 次打回有 3 次是
+  这类警告）。现在只有 `blocking` 拦页面。同理，上游给「结构性根组」
+  （`data-pptx-role` ∈ background / decoration / …）开了**重叠豁免** —— 整幅底色本来就
+  压着内容，宿主的提前检查要用同一份名单，否则模型照提示词画了整幅底色就被白打回。
 
 ### 第 2 阶段（兜底）：`POST /decks/native`
 
@@ -658,7 +733,7 @@ SVG 一起重新编号（两步改名，避免撞名）。
 | `WIZDECK_MAX_JSON_MB` | `96` | JSON 请求体上限 |
 | `WIZDECK_MAX_PPTX_MB` | `256` | `.pptx` 上传上限 |
 | `WIZDECK_MATERIAL_CHARS` | `40000` | 一次能喂进去的材料字数（超了截断并说明） |
-| `IMAGE_BACKEND` | 空 | AI 配图用的图像服务后端（上游的 15 个后端各要自己的 key）；空 = 跳过 AI 配图并降级为无图，**不报错** |
+| `IMAGE_BACKEND` | 空 | AI 配图用的图像服务后端（上游的 15 个后端各要自己的 key，宿主认识 `qwen / openai / gemini / zhipu / volcengine`）；空 = 跳过 AI 配图并降级为无图，**不报错**。网页里的配图配置会覆盖它（`PUT /settings/image`） |
 | `ELEVENLABS_API_KEY` / `MINIMAX_API_KEY` / `QWEN_API_KEY` / `DASHSCOPE_API_KEY` / `COSYVOICE_API_KEY` | 空 | 旁白后端的凭据；默认的 `edge` **免 key**（但解释器里要装 `edge-tts`） |
 | `WIZDECK_QUIET` | 空 | `1` = 不打每请求一行日志（错误日志仍然打） |
 

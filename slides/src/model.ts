@@ -158,6 +158,13 @@ export interface TextElement extends ElementBase {
   colorGradient?: GradientFill
   align: 'left' | 'center' | 'right'
   valign: 'top' | 'middle' | 'bottom'
+  /**
+   * Vertical writing (top-to-bottom, columns right-to-left) — PowerPoint's
+   * 竖排文本框, i.e. `a:bodyPr vert="eaVert"`. Latin runs rotate 90° clockwise
+   * while CJK stays upright, which is what `writing-mode: vertical-rl` paints,
+   * so the canvas, the show and the exported file agree.
+   */
+  vertical?: boolean
   lineHeight: number
   /** px; optional tracking for letter-spaced caps labels */
   letterSpacing?: number

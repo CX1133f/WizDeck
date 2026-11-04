@@ -1,12 +1,17 @@
 /* ============================================================================
-   server/api/settings.mjs — 网页里的模型配置
+   server/api/settings.mjs — 网页里的模型与配图配置
    ----------------------------------------------------------------------------
-     GET    /settings/ai       当前生效的配置（**永不回密钥**）
-     PUT    /settings/ai       保存网页配置；留空 apiKey 表示沿用已保存的那把
-     DELETE /settings/ai       清掉网页配置，回到环境变量 / 未配置
-     POST   /settings/ai/test  用草稿值调一次上游，确认地址 / 密钥 / 模型可用
+     GET    /settings/ai          当前生效的模型配置（**永不回密钥**）
+     PUT    /settings/ai          保存网页配置；留空 apiKey 表示沿用已保存的那把
+     DELETE /settings/ai          清掉网页配置，回到环境变量 / 未配置
+     POST   /settings/ai/test     用草稿值调一次上游，确认地址 / 密钥 / 模型可用
 
-   这一层只做字段搬运与响应形状；校验、落盘、优先级都在 core/ai-settings.mjs。
+     GET    /settings/image       配图后端与能力（**永不回密钥**）
+     PUT    /settings/image       保存配图配置，并立刻注入进程环境
+     DELETE /settings/image       清掉配图配置，环境变量原样还原
+     POST   /settings/image/test  免生成的鉴权探针：空提示词换一句人话
+
+   这一层只做字段搬运与响应形状；校验、落盘、优先级都在 core/*-settings.mjs。
    密钥从请求体进、从不出：返回体只有 keySet，错误信息由 ai.mjs scrub() 过。
    ========================================================================== */
 import { AppError } from '../core/errors.mjs'
@@ -21,18 +26,18 @@ const asString = (v, max = 0) => {
  * 所以这里比普通读接口多一道同源门。白名单里的跨域部署仍然放行；curl / 服务端
  * 调用没有 Origin 头，也照常可用。
  */
-function assertSameOrigin(req, config) {
+function assertSameOrigin(req, config, what = '模型') {
   const origin = String(req.headers.origin || '')
   if (origin) {
     if ((config.cors.origins || []).includes(origin)) return
     try {
       if (new URL(origin).host === String(req.headers.host || '')) return
     } catch { /* 非法 Origin，落到拒绝 */ }
-    throw new AppError(403, 'cross-origin', '模型配置只能从本站页面修改')
+    throw new AppError(403, 'cross-origin', `${what}配置只能从本站页面修改`)
   }
   const site = String(req.headers['sec-fetch-site'] || '')
   if (site && site !== 'same-origin' && site !== 'none') {
-    throw new AppError(403, 'cross-origin', '模型配置只能从本站页面修改')
+    throw new AppError(403, 'cross-origin', `${what}配置只能从本站页面修改`)
   }
 }
 
@@ -46,32 +51,68 @@ function readInput(body = {}) {
   }
 }
 
+function readImageInput(body = {}) {
+  return {
+    backend: asString(body.backend),
+    baseUrl: asString(body.baseUrl),
+    model: asString(body.model),
+    apiKey: asString(body.apiKey),
+  }
+}
+
 export function registerSettingsRoutes(router, ctx, prefix) {
-  const { aiSettings } = ctx
-  if (!aiSettings) return
+  const { aiSettings, imageSettings } = ctx
 
-  router.get(`${prefix}/settings/ai`, async () => ({
-    ok: true,
-    settings: aiSettings.public(),
-  }))
+  if (aiSettings) {
+    router.get(`${prefix}/settings/ai`, async () => ({
+      ok: true,
+      settings: aiSettings.public(),
+    }))
 
-  router.put(`${prefix}/settings/ai`, async ({ body, req, config }) => {
-    assertSameOrigin(req, config)
-    const settings = await aiSettings.save(readInput(body))
-    return { ok: true, settings }
-  })
+    router.put(`${prefix}/settings/ai`, async ({ body, req, config }) => {
+      assertSameOrigin(req, config)
+      const settings = await aiSettings.save(readInput(body))
+      return { ok: true, settings }
+    })
 
-  router.delete(`${prefix}/settings/ai`, async ({ req, config }) => {
-    assertSameOrigin(req, config)
-    const settings = await aiSettings.clear()
-    return { ok: true, settings }
-  })
+    router.delete(`${prefix}/settings/ai`, async ({ req, config }) => {
+      assertSameOrigin(req, config)
+      const settings = await aiSettings.clear()
+      return { ok: true, settings }
+    })
 
-  router.post(`${prefix}/settings/ai/test`, async ({ body, req, config }) => {
-    assertSameOrigin(req, config)
-    const test = await aiSettings.test(readInput(body))
-    return { ok: true, test }
-  })
+    router.post(`${prefix}/settings/ai/test`, async ({ body, req, config }) => {
+      assertSameOrigin(req, config)
+      const test = await aiSettings.test(readInput(body))
+      return { ok: true, test }
+    })
+  }
+
+  /* 配图：保存即注入进程环境，上游 image_gen.py 与 core/images.mjs 同时看见。 */
+  if (imageSettings) {
+    router.get(`${prefix}/settings/image`, async () => ({
+      ok: true,
+      settings: imageSettings.public(),
+    }))
+
+    router.put(`${prefix}/settings/image`, async ({ body, req, config }) => {
+      assertSameOrigin(req, config, '配图')
+      const settings = await imageSettings.save(readImageInput(body))
+      return { ok: true, settings }
+    })
+
+    router.delete(`${prefix}/settings/image`, async ({ req, config }) => {
+      assertSameOrigin(req, config, '配图')
+      const settings = await imageSettings.clear()
+      return { ok: true, settings }
+    })
+
+    router.post(`${prefix}/settings/image/test`, async ({ body, req, config }) => {
+      assertSameOrigin(req, config, '配图')
+      const test = await imageSettings.test(readImageInput(body))
+      return { ok: true, test }
+    })
+  }
 }
 
 

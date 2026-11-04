@@ -37,7 +37,7 @@ import { brandBrief, brandPalette, getBrand } from './brands.mjs'
 import {
   imageRequestsFromPlan, imagePlanningHint, renderImageSection, renderLockImages,
 } from './images.mjs'
-import { BRAND_LIBRARY, STYLISTIC_LIBRARIES, iconLibraries, iconNames } from './icon-catalog.mjs'
+import { BRAND_LIBRARY, STYLISTIC_LIBRARIES, iconLibraries, iconNames, pickIconLibrary, resolveIconName, iconVocabulary, iconConceptTable } from './icon-catalog.mjs'
 
 /**
  * 规划阶段的视觉锚点（宿主给，模型不选）。
@@ -175,11 +175,23 @@ export function strategistSystemPrompt(ctx) {
     ``,
     `## 图标用法（这是上游执行者的画法词汇，不用就等于页面只剩文字和方块）`,
     `选**一个**风格库填进 icon_library（一份稿最多一个，不能混用）：`,
-    ...(ctx.iconLibraries && ctx.iconLibraries.length
-      ? ctx.iconLibraries.map((x) => `· ${x.lib} —— ${x.count} 个图标`)
-      : ['·（本次没有读到图标库，icon_library 留空）']),
-    `再为需要图标的页在 pages[].icons 里给**图标名**（不带库前缀，如 "scale"、"target"、` +
-    `"bulb"、"chart-bar"），每页 0~4 个；宿主会按库里的真实文件名逐个校验，认不出的会被剔掉。`,
+    ...(ctx.iconVocabulary && ctx.iconVocabulary.length
+      ? ctx.iconVocabulary.map((x) => `· ${x.lib} —— ${x.count} 个图标；下面这些名字是**真实存在**的：${x.sample.join('、')}`)
+      : (ctx.iconLibraries && ctx.iconLibraries.length
+        ? ctx.iconLibraries.map((x) => `· ${x.lib} —— ${x.count} 个图标`)
+        : ['·（本次没有读到图标库，icon_library 留空）'])),
+    `★ 四个库的图标名**不可互换**（上游硬规矩）：同一件事在不同库里叫法不同，`,
+    `  例如 \`trending-up\` / \`chart-bar\` / \`target\` 只在 tabler-outline 里有，`,
+    `  tabler-filled 里根本没有这些名字。选了哪个库，就只能用那个库里的名字。`,
+    `  宿主会按库里的真实文件名逐个校验，认不出的会被剔掉（那一页就少一个图标）。`,
+    ...(ctx.iconConcepts && ctx.iconConcepts.length
+      ? [
+        `★ 这些**抽象词在库里根本不存在**（上游规矩：按「能画出来的东西」找图标，不按抽象概念找）。`,
+        `  想用它们，就用下面这个库里的真名 —— 每一对都核过库：`,
+        ...ctx.iconConcepts.map((x) => `  · ${x.lib} —— ${x.pairs.map((p) => `${p.concept} → ${p.name}`).join('、')}`),
+      ]
+      : []),
+    `再为需要图标的页在 pages[].icons 里给**图标名**（不带库前缀，上面那份清单里的就是好例子），每页 0~4 个。`,
     `图标只服务语义：一个要点一个图标；纯文字页就不要硬塞。`,
     ``,
     ...(style ? [
@@ -218,6 +230,14 @@ export function strategistSystemPrompt(ctx) {
     `      "rhythm": "anchor", "audience_move": "", "relationships": "", "composition": "",`,
     `      "core_message": "", "content": ["要点一", "要点二"], "icons": ["scale"],`,
     `      "visualization": "no-template-match",`,
+    /* ★ images 必须**出现在骨架里**：上面那段「## 图片」教模型往 pages[].images
+       里写，但骨架里没有这个键时，模型只会照骨架输出 —— 字段在教、在骨架外，
+       规划器就一张图都不提（实测：骨架里没有 images 时，整份计划零图片请求，
+       取图这一环根本不会发生）。骨架里其它字段给的是**有值的例子**
+       （content 两条、icons 一个），images 也照这个风格给一条例子。 */
+    `      "images": [{ "filename": "cover.png", "purpose": "封面主视觉", "via": "ai",`,
+    `                   "prompt": "一句话描述这张图", "aspect_ratio": "16:9",`,
+    `                   "crop": "adaptive", "pattern": "P1 单视觉" }],`,
     `      "table": { "columns": [], "rows": [] },`,
     `      "chart": { "type": "column", "categories": [], "series": [] } }`,
     `  ]`,
@@ -519,7 +539,14 @@ export function parsePlan(raw, ctx = {}) {
 
   /* 图标：**一份稿最多一个风格库**（上游 README 的硬规矩），且图标名必须真的在
      库里 —— 上游 icon_sync.py 遇到不认识的名字直接非零退出，活到导出阶段就炸。
-     这里以库里的真实文件名为权威名单，认不出的当场剔掉并说出来。 */
+     这里以库里的真实文件名为权威名单，认不出的当场剔掉并说出来。
+
+     ★ 但「模型报的库」与「模型给的名字」经常互相矛盾：上游明说四个库的图标名
+       **不可互换**（`trending-up` 是 tabler-outline 的叫法，tabler-filled 里没有），
+       而模型常常照抄骨架里的库、凭记忆写另一个库的名字 —— 实测十页的图标几乎
+       被剔光。所以这里先把库**校准**成「真能装下这些名字」的那个（仍然只有一个
+       库，不违反上游规矩），再在库内做**近名回退**（`lightbulb` → `bulb`），
+       实在认不出的才剔。 */
   const wantedLib = String(obj.icon_library || '').trim().toLowerCase()
   const available = ctx.root ? iconLibraries(ctx.root).filter((x) => x.lib !== BRAND_LIBRARY) : []
   let iconLibrary = ''
@@ -531,12 +558,29 @@ export function parsePlan(raw, ctx = {}) {
   }
   const inventory = new Set()
   if (iconLibrary && ctx.root) {
-    const pool = iconNames(ctx.root, iconLibrary)
+    /* ① 校准库：模型给的库装不下它自己给的名字时，换成装得下的那个。 */
+    const allWanted = pages.flatMap((p) => p.iconWanted || [])
+    const picked = pickIconLibrary(ctx.root, iconLibrary, allWanted)
+    if (picked.switched) {
+      warnings.push(`图标库已从「${iconLibrary}」改成「${picked.lib}」：模型给的图标名都在那个库里（${picked.hits}/${picked.total} 命中）`)
+      iconLibrary = picked.lib
+    }
+    /* ② 在库里逐个找：精确 → 近名。认不出的才剔。 */
     for (const p of pages) {
-      const kept = (p.iconWanted || []).filter((n) => pool.has(n))
-      const dropped = (p.iconWanted || []).filter((n) => !pool.has(n))
+      const kept = []
+      const dropped = []
+      const renamed = []
+      for (const n of (p.iconWanted || [])) {
+        const hit = resolveIconName(ctx.root, iconLibrary, n)
+        if (!hit) { dropped.push(n); continue }
+        kept.push(hit.name)
+        if (hit.name !== n) renamed.push(`${n} → ${hit.name}`)
+      }
       if (dropped.length) {
         warnings.push(`第 ${p.no} 页的图标 ${dropped.join('、')} 不在 ${iconLibrary} 库里，已剔掉`)
+      }
+      if (renamed.length) {
+        warnings.push(`第 ${p.no} 页的图标按 ${iconLibrary} 库里的真实名字改了：${renamed.join('、')}`)
       }
       p.icons = kept
       kept.forEach((n) => inventory.add(n))
@@ -954,6 +998,62 @@ export function planToOutline(plan) {
     if (p.chart) page.chart = { type: p.chart.type, categories: p.chart.categories.slice(), series: p.chart.series.map((s) => ({ name: s.name, values: s.values.slice() })) }
     return page
   })
+}
+
+/**
+ * **流式**抽出来的一页 → 大纲形状。
+ *
+ * 为什么单独一个函数，而不是复用 parsePlan：parsePlan 处理的是**整份**计划 ——
+ * 它在收尾时会把第一页改成封面、最后一页改成收尾，还要拿色板与可视化目录做
+ * 校验。增量阶段我们只知道「这一页写完了」，不知道它是不是最后一页，那份校验
+ * 也需要整份计划的上下文。所以这里只做**逐页**能做的规整：字段口径、长度上限、
+ * 页型词表、数据页的行列 —— 与 parsePlan 用的是同一把尺子。
+ *
+ * 没标题的页返回 null（不出现）：parsePlan 也会丢掉它并说明。增量阶段先按同一
+ * 条规则丢，用户看到的页数与最后拿到的一致，不会以为「有一页凭空消失了」。
+ *
+ * @param {object} raw 从流式原文里切出来的原始页对象
+ * @param {number} index 这一页是第几页（0 起）
+ * @returns {object|null}
+ */
+export function liveOutlinePage(raw, index = 0) {
+  const p = raw && typeof raw === 'object' ? raw : {}
+  const kindRaw = String(p.kind || p.type || '').toLowerCase()
+  const kind = isKnownKind(kindRaw) ? kindRaw : 'bullets'
+  const content = asArray(p.content)
+    .map((x) => clip(typeof x === 'string' ? x : (x && x.text) || '', 160))
+    .filter(Boolean)
+    .slice(0, 8)
+  const title = clip(p.title, 60)
+  /* 没标题的页不出现（与 parsePlan 同一口径）。 */
+  if (!title) return null
+  const page = {
+    kind,
+    title,
+    points: content,
+    note: '',
+    audience_move: clip(p.audience_move, 300),
+    relationships: clip(p.relationships, 300),
+    composition: clip(p.composition, 300),
+    core_message: clip(p.core_message, 200) || content[0] || title,
+    rhythm: RHYTHMS.includes(String(p.rhythm || '').toLowerCase()) ? String(p.rhythm).toLowerCase() : 'dense',
+    part: clip(p.part, 40),
+    icons: asArray(p.icons).map((x) => clip(x, 40)).filter(Boolean).slice(0, 4),
+    images: asArray(p.images).filter((x) => x && typeof x === 'object').slice(0, 2).map((x) => ({ ...x })),
+  }
+  /* 第一页按封面处理 —— 与 parsePlan 同一口径（最终结果里它也会被改成封面；
+     增量阶段先对齐，用户看到的与最后拿到的一致）。 */
+  if (index === 0) page.kind = 'cover'
+  /* 数据页：撑不起来就不给数据（降级成要点页的事留给最终校验去做）。 */
+  if (page.kind === 'table') {
+    const t = parseTableData(p.table)
+    if (t.columns.length >= 3 && t.rows.length >= 3) page.table = t
+  }
+  if (page.kind === 'chart') {
+    const c = parseChartData(p.chart)
+    if (c.categories.length >= 3 && c.series.length) page.chart = c
+  }
+  return page
 }
 
 /**

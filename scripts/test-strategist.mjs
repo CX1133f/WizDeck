@@ -28,8 +28,9 @@ import { buildContract } from '../server/core/theme.mjs'
 import { THEMES } from '../server/core/build-deck.mjs'
 import {
   parsePlan, buildArtifacts, planToOutline, applyOutlineEdits, MODES, RHYTHMS,
-  loadVisualizationCatalog,
+  loadVisualizationCatalog, strategistSystemPrompt,
 } from '../server/core/strategist.mjs'
+import { iconNames, iconVocabulary, iconConceptTable, resolveIconName, STYLISTIC_LIBRARIES } from '../server/core/icon-catalog.mjs'
 import { loadSpecSchemas, validateDesignSpec, validateSpecLock } from '../server/core/spec-schema.mjs'
 
 let pass = 0
@@ -171,6 +172,136 @@ try {
   check('越界的图标名被说出来（不静默改）',
     (parsed.warnings || []).some((w) => /不在 tabler-filled 库里/.test(w)), (parsed.warnings || []).join(' / '))
   check('禁用项用的是上游技术基线', /## forbidden/.test(art.specLock) && /foreignObject/.test(art.specLock))
+
+  /* ★ 图标库与图标名**互相矛盾**时的自愈（实测踩到：模型照抄骨架里的
+     tabler-filled，却写了 tabler-outline 才有的 target/chart-bar/trending-up，
+     十页的图标几乎被剔光 —— 上游 README 明说四个库的图标名不可互换）。
+     这里断言：库按「真能装下这些名字」校准，近名回退得回来，
+     且被剔的名字仍然会说出来（不静默）。 */
+  {
+    const mixed = fakePlan()
+    mixed.icon_library = 'tabler-filled'
+    /* 名字顺序有讲究：规划期每页只留前 4 个图标名（上游 §VI 的上限），
+       所以这四个位置要分别覆盖：跨库名、近名、抽象词、真幻觉名。 */
+    mixed.pages[0].icons = ['lightbulb', 'target', 'chart-bar', 'not-a-real-icon-name']
+    const r = parsePlan(mixed, ctx)
+    check('★ 库与名字矛盾时按名字自洽的库校准（不再死守 tabler-filled）',
+      r.plan.icon_library !== 'tabler-filled'
+      && iconNames(ROOT, r.plan.icon_library).size > 0, `库=${r.plan.icon_library}`)
+    check('★ 校准后图标保住了（不再是空清单）',
+      (r.plan.icon_inventory || []).length >= 3, JSON.stringify(r.plan.icon_inventory))
+    check('★ 近名回退：库里没有 lightbulb 时改成同库的 bulb',
+      resolveIconName(ROOT, 'tabler-outline', 'lightbulb')?.name === 'bulb',
+      JSON.stringify(resolveIconName(ROOT, 'tabler-outline', 'lightbulb')))
+    check('★ 近名回退：单数 → 复数（column → columns）',
+      resolveIconName(ROOT, 'tabler-outline', 'column')?.name === 'columns',
+      JSON.stringify(resolveIconName(ROOT, 'tabler-outline', 'column')))
+    /* ★ 抽象词 → 库内真名（用户截图里被剔掉的就是 multiply/row/grid）。
+       上游 README 的硬规矩是「按能画出来的东西找图标，不按抽象概念找」——
+       所以这些词在四个库里**都不存在**（实测逐个核过）。但它们不是幻觉：
+       模型想画的东西是有的（乘号、一行、网格），只是叫法不对。
+       所以宿主把它们落到同库里真有的可画对象上，而不是剔掉。 */
+    check('★ 抽象词 multiply 被救回（落到库里的 ×）',
+      resolveIconName(ROOT, 'tabler-outline', 'multiply')?.name === 'x',
+      JSON.stringify(resolveIconName(ROOT, 'tabler-outline', 'multiply')))
+    check('★ 抽象词 row 被救回（落到库里的行图标）',
+      resolveIconName(ROOT, 'tabler-outline', 'row')?.name === 'layout-rows',
+      JSON.stringify(resolveIconName(ROOT, 'tabler-outline', 'row')))
+    check('★ 抽象词 grid 被救回（落到库里的网格图标）',
+      resolveIconName(ROOT, 'tabler-outline', 'grid')?.name === 'layout-grid',
+      JSON.stringify(resolveIconName(ROOT, 'tabler-outline', 'grid')))
+    check('★ 抽象词在**每一个**库都救得回（不是只在一个库能用）',
+      STYLISTIC_LIBRARIES.every((lib) => ['multiply', 'row', 'grid']
+        .every((n) => !!resolveIconName(ROOT, lib, n))),
+      STYLISTIC_LIBRARIES.map((lib) => `${lib}:${['multiply', 'row', 'grid']
+        .map((n) => resolveIconName(ROOT, lib, n)?.name || 'NONE').join('/')}`).join(' '))
+    check('★ 救回来的名字真的在库里（逐个核）',
+      STYLISTIC_LIBRARIES.every((lib) => ['multiply', 'row', 'grid']
+        .every((n) => {
+          const h = resolveIconName(ROOT, lib, n)
+          return h && iconNames(ROOT, lib).has(h.name)
+        })))
+    check('★ 真的没有的名字仍被剔掉并说明（概念翻译不是万能挡箭牌）',
+      (r.plan.icon_inventory || []).includes('not-a-real-icon-name') === false
+      && (r.warnings || []).some((w) => /not-a-real-icon-name/.test(w)),
+      (r.warnings || []).join(' / '))
+    check('★ 校准这件事本身要说出来（不静默换库）',
+      (r.warnings || []).some((w) => /图标库已从/.test(w)), (r.warnings || []).join(' / '))
+  }
+
+  /* ★ 规划期端到端：抽象词图标名**不再被剔掉**。
+     用户截图里被剔的 8 条就是这一类（`multiply` / `row` / `grid` 之类）——
+     它们不是幻觉，是模型想画的东西，只是上游的库用「可画对象」命名。 */
+  {
+    const withConcepts = fakePlan()
+    withConcepts.icon_library = 'tabler-filled'
+    withConcepts.pages[0].icons = ['multiply', 'row', 'grid']
+    const r = parsePlan(withConcepts, ctx)
+    const inv = r.plan.icon_inventory || []
+    check('★★ 规划期：抽象词图标全部保住（不再被剔）',
+      inv.length === 3, JSON.stringify(inv))
+    check('★★ 规划期：保住的都换成了库里的真名',
+      inv.every((n) => iconNames(ROOT, r.plan.icon_library).has(n)),
+      `${r.plan.icon_library}: ${inv.join('、')}`)
+    check('★★ 规划期：换了名字要说出来（不静默）',
+      (r.warnings || []).some((w) => /图标/.test(w) && /真实名字|改了/.test(w)),
+      (r.warnings || []).join(' / '))
+    check('★★ 规划期：不再出现「这些图标名不在库里，已剔掉」',
+      !(r.warnings || []).some((w) => /已剔掉/.test(w)),
+      (r.warnings || []).join(' / '))
+  }
+
+  /* ★ 提示词自洽：它教给模型的图标名，必须真的在它指的那个库里。
+     （原来的提示词给的例子是 tabler-outline 的名字，骨架却写着 tabler-filled
+      —— 模型照抄两份，于是十页的图标全被剔掉。） */
+  {
+    const vocab = iconVocabulary(ROOT, 12)
+    const prompt = strategistSystemPrompt({
+      anchors: a,
+      iconLibraries: vocab.map((v) => ({ lib: v.lib, count: v.count })),
+      iconVocabulary: vocab,
+    })
+    const bad = []
+    for (const v of vocab) {
+      const pool = iconNames(ROOT, v.lib)
+      for (const n of v.sample) if (!pool.has(n)) bad.push(`${v.lib}/${n}`)
+    }
+    check('★ 提示词给的每个图标名都真实存在（逐个核库）', bad.length === 0, bad.join('、'))
+    check('★ 提示词给每个库都附了真实词汇表',
+      vocab.length >= 3 && vocab.every((v) => v.sample.length >= 5),
+      JSON.stringify(vocab.map((v) => `${v.lib}:${v.sample.length}`)))
+    const skel = /"icon_library":\s*"([^"]+)"/.exec(prompt)
+    const ex = /"icons":\s*\["([^"]+)"\]/.exec(prompt)
+    check('★ 骨架里的库与示例图标名同库（提示词不自相矛盾）',
+      !!skel && !!ex && iconNames(ROOT, skel[1]).has(ex[1]),
+      `${skel && skel[1]} / ${ex && ex[1]}`)
+  }
+
+  /* ★ 提示词带「抽象词 → 本库真名」对照表。
+     上游的图标库存的是**能画出来的东西**，`multiply`/`row`/`grid` 这些抽象词
+     四个库里都不存在（实测逐个核过）。模型照着这张表写，第一次就写对 ——
+     不用宿主事后替它换画法（换了画法，语义只能近似）。 */
+  {
+    const concepts = iconConceptTable(ROOT)
+    const prompt = strategistSystemPrompt({
+      anchors: a,
+      iconLibraries: concepts.map((v) => ({ lib: v.lib, count: iconNames(ROOT, v.lib).size })),
+      iconVocabulary: iconVocabulary(ROOT, 12),
+      iconConcepts: concepts,
+    })
+    check('★ 对照表覆盖了用户点名的那三个抽象词',
+      concepts.length >= 3 && concepts.every((t) => ['multiply', 'row', 'grid']
+        .every((c) => t.pairs.some((p) => p.concept === c))),
+      JSON.stringify(concepts.map((t) => `${t.lib}:${t.pairs.length}`)))
+    check('★ 对照表里的每一个真名都真实存在（逐个核库）',
+      concepts.every((t) => t.pairs.every((p) => iconNames(ROOT, t.lib).has(p.name))),
+      concepts.flatMap((t) => t.pairs.filter((p) => !iconNames(ROOT, t.lib).has(p.name)).map((p) => `${t.lib}/${p.name}`)).join('、'))
+    check('★ 提示词里带上了这张对照表（模型第一次就写对）',
+      /multiply/.test(prompt) && /→/.test(prompt),
+      prompt.split(/\r?\n/).filter((l) => /multiply/.test(l)).join(' | '))
+    check('★ 提示词说明了「抽象词在库里不存在」（模型别再凭记忆写）',
+      /抽象词/.test(prompt) && /根本不存在/.test(prompt))
+  }
 
   /* 校验器本身也要能判错（否则「通过」没有意义）。 */
   const schemas = loadSpecSchemas(ROOT)

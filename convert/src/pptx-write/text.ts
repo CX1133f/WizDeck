@@ -447,7 +447,12 @@ export function textSp(el: TextElIn, opts: TextSpOpts): XNode | null {
       // zero insets + shrink-to-fit, both #88's: wizdeck paints text flush to
       // its box and the box is authored FIXED — normAutofit keeps overflow
       // inside it instead of spilling over neighbouring shapes
-      x('a:bodyPr', { wrap: 'square', lIns: 0, tIns: 0, rIns: 0, bIns: 0, anchor: ANCHOR[el.valign] }, [
+      x('a:bodyPr', {
+        wrap: 'square', lIns: 0, tIns: 0, rIns: 0, bIns: 0, anchor: ANCHOR[el.valign],
+        // 竖排文本框：eaVert 让中日韩字保持直立、拉丁字母转 90°，与画布上的
+        // `writing-mode: vertical-rl` 是同一件事
+        ...(el.vertical ? { vert: 'eaVert' } : {}),
+      }, [
         x('a:normAutofit'),
       ]),
       x('a:lstStyle'),

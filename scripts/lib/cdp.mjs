@@ -109,6 +109,11 @@ export async function launchCdp(opts = {}) {
   let msgId = 0
   const pending = new Map()
   const consoleErrors = []
+  /* 浏览器弹出的原生对话框（beforeunload 的「离开此网站？」、alert…）。
+     不处理它，页面就会被这个框卡住：Page.navigate 迟迟不返回，测试最后
+     报成一句莫名其妙的「CDP 超时」。应用里那份 beforeunload 是给真人看的，
+     测试里直接接受掉。 */
+  const dialogs = []
   /* 导航完成的通知：navigate() 要等到 load 事件再继续，否则紧接着的
      Runtime.evaluate 可能落在**上一个**执行上下文里 —— 那个上下文被销毁后
      调用永远不会回来，最后表现为一条 120 秒的 CDP 超时。 */
@@ -132,6 +137,10 @@ export async function launchCdp(opts = {}) {
     }
     if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') {
       consoleErrors.push((m.params.args || []).map((a) => a.value ?? a.description ?? '').join(' '))
+    }
+    if (m.method === 'Page.javascriptDialogOpening') {
+      dialogs.push(m.params)
+      send('Page.handleJavaScriptDialog', { accept: true }).catch(() => { /* 关掉了就算了 */ })
     }
     if (m.method === 'Runtime.exceptionThrown') {
       const d = m.params.exceptionDetails || {}
@@ -189,7 +198,7 @@ export async function launchCdp(opts = {}) {
     try { fs.rmSync(userDir, { recursive: true, force: true }) } catch { /* ignore */ }
   }
 
-  return { send, evaluate, navigate, consoleErrors, close, chromePath }
+  return { send, evaluate, navigate, consoleErrors, dialogs, close, chromePath }
 }
 
 /** 在页面里轮询一个条件，直到为真或超时。 */

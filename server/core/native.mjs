@@ -29,6 +29,29 @@ export function safeBase(name, fallback = 'wizdeck') {
   return base || fallback
 }
 
+/**
+ * 递归复制一个目录（图标池子：<project>/icons/<库>/<名字>.svg）。
+ * 返回复制过去的文件数；源目录不存在时返回 0（不是错 —— 没有图标而已）。
+ */
+async function copyTree(srcDir, destDir) {
+  let count = 0
+  const walk = async (from, to) => {
+    let entries = []
+    try { entries = await fs.promises.readdir(from, { withFileTypes: true }) } catch { return }
+    await fs.promises.mkdir(to, { recursive: true })
+    for (const e of entries) {
+      const fromPath = path.join(from, e.name)
+      const toPath = path.join(to, e.name)
+      if (e.isDirectory()) await walk(fromPath, toPath)
+      else if (e.isFile()) {
+        try { await fs.promises.copyFile(fromPath, toPath); count += 1 } catch { /* 单个文件失败不阻断 */ }
+      }
+    }
+  }
+  await walk(srcDir, destDir)
+  return count
+}
+
 /** 规范化一页 SVG 的输入：接受字符串或 {name, svg}。 */
 export function normalizeSvgItems(raw, maxPages = 300) {
   if (!Array.isArray(raw) || !raw.length) {
@@ -143,6 +166,14 @@ export function createNative(config) {
           } catch { /* 缺图就让编译器自己报错，不在这里造一个空文件 */ }
         }
       }
+      /* 图标：上游的图标池子是 <project>/icons/<库>/<名字>.svg，编译器按
+         resource_root 找 <resource_root>/icons（vendor resource_paths.py:97）。
+         兜底编译的 resource_root 是这个临时目录 —— 不把图标搬过来，编译器就会说
+         「Project-local icon directory is missing」，整稿死在编译这一步。 */
+      let iconsCopied = 0
+      if (input.iconsDir) {
+        iconsCopied = await copyTree(input.iconsDir, path.join(dir, 'icons'))
+      }
       const args = [
         COMPILE_PY,
         '--input', svgDir,
@@ -151,8 +182,14 @@ export function createNative(config) {
         '--height', String(Number(input.height) || 1080),
         '--transition', String(input.transition || 'none'),
       ]
-      if (images.length) args.push('--resource-root', dir)
+      /* resource_root 指到 <dir>：图在 <dir>/images、图标在 <dir>/icons，
+         引用才不会被判成「越出项目根」。有图或有图标时都要指。 */
+      if (images.length || iconsCopied) args.push('--resource-root', dir)
       if (input.nativeObjects !== false) args.push('--native-objects')
+      /* 文档属性里的标题（dc:title）与文件名是两件事：文件名要能安全落盘，
+         属性里该留给人看的那个名字（中文、空格都无所谓）。 */
+      const docTitle = String(input.docTitle || '').trim()
+      if (docTitle) args.push('--doc-title', docTitle)
 
       const notesMap = {}
       if (Array.isArray(input.notes)) {

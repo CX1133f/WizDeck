@@ -37,6 +37,13 @@ export interface TextMeasureSpec {
   fontWeight?: number
   lineHeight?: number
   letterSpacing?: number
+  /**
+   * Vertical writing. The unknown quantity flips axis: a horizontal box grows
+   * DOWNWARD (how tall the lines need), a vertical one grows LEFTWARD (how many
+   * columns the text needs). Measuring it as if it were horizontal would tell
+   * callers to grow a height that was never the problem.
+   */
+  vertical?: boolean
 }
 
 export interface TextMeasurement {
@@ -94,6 +101,25 @@ function measureInto(host: HTMLElement, spec: TextMeasureSpec, doc: WizDeckDoc):
     h: spec.h ?? 10,
   })
   const node = renderElement(el, doc)
+  if (spec.vertical) {
+    // 竖排：盒子的高度是约束，宽度才是未知量。放开 inner 的横向尺寸让它把列
+    // 铺开，量「需要多宽」；高度回报成盒子自己的高度，调用方据此去长高度时
+    // 就等于什么都不做（长高对竖排没有意义）。
+    node.style.width = 'auto'
+    host.appendChild(node)
+    const inner = node.querySelector<HTMLElement>('.wizdeck-text-inner') ?? node
+    const box = Math.ceil(inner.getBoundingClientRect().height)
+    const need = Math.ceil(inner.getBoundingClientRect().width)
+    const per = (el.fontSize ?? 16) * (el.lineHeight ?? 1.2)
+    const columns = Math.max(1, Math.round(need / Math.max(per, 1)))
+    node.remove()
+    const out: TextMeasurement = { height: spec.h ?? box, width: spec.w, lines: columns }
+    if (typeof spec.h === 'number') {
+      out.fits = need <= spec.w
+      out.overflow = Math.max(0, need - spec.w)
+    }
+    return out
+  }
   // The box height is what we are trying to find, so it must not constrain the
   // measurement — let the inner text take whatever height it needs.
   node.style.height = 'auto'
@@ -158,6 +184,7 @@ const specOf = (el: TextElement): TextMeasureSpec => ({
   fontWeight: el.fontWeight,
   lineHeight: el.lineHeight,
   letterSpacing: el.letterSpacing,
+  vertical: el.vertical,
 })
 
 /**

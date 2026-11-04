@@ -1009,4 +1009,7 @@ export const PACKED: Record<string, ReadonlyArray<string | 0>> = {
   "上一次的文稿打不开了，已为你保留当前文稿": ["前回のデッキを開けなかったため、現在のデッキを保持しました","上一次的文稿打不开了，已为你保留当前文稿","上一次的文稿無法開啟，已為你保留目前文稿","No se pudo abrir el deck de la sesión anterior; se mantiene el actual","Le deck de la session précédente n'a pas pu s'ouvrir ; le deck actuel est conservé","Die letzte Sitzung ließ sich nicht öffnen; das aktuelle Deck bleibt erhalten","Impossibile aprire il deck dell'ultima sessione; resta quello attuale","Não foi possível abrir o deck da última sessão; o atual foi mantido"],
   "Restored the deck from your last session — ⌘Z undoes": ["前回のデッキを復元しました — ⌘Z で元に戻せます","已恢复上一次的文稿 — ⌘Z 可撤销","已恢復上一次的簡報 — ⌘Z 可復原","Se restauró el deck de tu última sesión — ⌘Z lo deshace","Deck de la dernière session restauré — ⌘Z annule","Deck der letzten Sitzung wiederhergestellt — ⌘Z macht es rückgängig","Deck dell'ultima sessione ripristinato — ⌘Z annulla","Deck da última sessão restaurado — ⌘Z desfaz"],
   "Generating…": ["生成中…","正在生成…","正在生成…","Generando…","Génération…","Wird generiert…","Generazione…","Gerando…"],
+  "Writing direction": [0,"文字方向","文字方向"],
+  "horizontal": [0,"横向","橫向"],
+  "vertical": [0,"竖向","豎向"],
 }

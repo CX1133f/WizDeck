@@ -324,6 +324,67 @@ const has = (r: ReturnType<Report['build']>, code: string): boolean =>
     'a:br is <br>, an interior empty paragraph is a blank line, trailing empties are trimmed')
 }
 
+// ------------------------------------------- absolute line spacing (a:spcPts)
+//
+// A REAL deck, not a synthetic one. The upstream SVG→PPTX writer gives a text
+// shape an EXACT line spacing (a:spcPts, in points): 33.75pt for a 22.5pt run,
+// i.e. 1.5 lines. Coming back, that absolute spacing has to become a
+// multiplier again — and the only honest divisor is the size the text is
+// ACTUALLY drawn at.
+//
+// THE TRAP: the LIST LEVEL's default size (the master's placeholder size —
+// 15pt here) is not that size. Dividing by it inflates the multiplier from 1.5
+// to 2.25, the text overflows the box it was measured against, and it lands on
+// top of whatever sits below it. Seen in the field: 92 elements across 26
+// generated decks; the worst case pushed a second line 44px down onto the
+// next element, which is what "this deck did not render" looked like.
+{
+  const sp = makeSp(`<p:txBody><a:bodyPr><a:spAutoFit/></a:bodyPr>
+    <a:lstStyle><a:lvl1pPr><a:defRPr sz="1500"/></a:lvl1pPr></a:lstStyle>
+    <a:p>
+      <a:pPr><a:lnSpc><a:spcPts val="3375"/></a:lnSpc></a:pPr>
+      <a:r><a:rPr sz="2250"/><a:t>乘法口诀表是有逻辑的建筑，不是杂乱的清单。</a:t></a:r>
+    </a:p>
+  </p:txBody>`)
+  const { out } = run(sp)
+  ok(out !== undefined && out.fontSize === 30, 'the run’s OWN size wins: sz="2250" → 22.5pt → 30px')
+  ok(out !== undefined && out.lineHeight === 1.5,
+    'a:spcPts 3375 (33.75pt) ÷ the size the text is drawn at (22.5pt) = 1.5')
+  ok(out !== undefined && out.lineHeight !== 2.25,
+    'negative control: dividing by the LIST LEVEL default (15pt) would say 2.25 — the bug this pins')
+  // two lines at 30px × 1.5 = 90px — the box the shape was measured against
+  ok(out !== undefined && out.lineHeight * out.fontSize * 2 <= 91.2,
+    'two lines now fit the box the upstream measured (90px ≤ 91.2px)')
+}
+
+// a percentage spacing is self-contained: the level default must NOT touch it
+{
+  const sp = makeSp(`<p:txBody><a:bodyPr/>
+    <a:lstStyle><a:lvl1pPr><a:defRPr sz="1500"/></a:lvl1pPr></a:lstStyle>
+    <a:p>
+      <a:pPr><a:lnSpc><a:spcPct val="150000"/></a:lnSpc></a:pPr>
+      <a:r><a:rPr sz="2250"/><a:t>同样的字，换成百分比行距</a:t></a:r>
+    </a:p>
+  </p:txBody>`)
+  const { out } = run(sp)
+  ok(out !== undefined && out.lineHeight === 1.5, 'a:spcPct 150000 → 1.5, whatever the level default is')
+}
+
+// a run with no size of its own falls back to the level default — and then
+// that default IS the size the text is drawn at, so the ratio is unchanged
+{
+  const sp = makeSp(`<p:txBody><a:bodyPr/>
+    <a:lstStyle><a:lvl1pPr><a:defRPr sz="1500"/></a:lvl1pPr></a:lstStyle>
+    <a:p>
+      <a:pPr><a:lnSpc><a:spcPts val="2250"/></a:lnSpc></a:pPr>
+      <a:r><a:t>没有自己的字号</a:t></a:r>
+    </a:p>
+  </p:txBody>`)
+  const { out } = run(sp)
+  ok(out !== undefined && out.fontSize === 20, 'no run size → the level default (15pt → 20px)')
+  ok(out !== undefined && out.lineHeight === 1.5, 'spcPts 2250 (22.5pt) ÷ 15pt = 1.5')
+}
+
 // sanity: the deps object really is wired to the shipping resolvers
 {
   const chain = labeledChain(makeSp('<p:txBody><a:bodyPr/><a:p/></p:txBody>'), {

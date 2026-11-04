@@ -65,13 +65,19 @@ export function issuesFromReport(data) {
     for (const issue of cat.issues || []) {
       const msg = String(issue.message || issue.code || '').trim()
       if (!msg) continue
-      // 建议类不是错误：把它当错误会让每一页都被打回（实测踩过）。
-      if (/^\s*(Recommendation|Noncanonical compact authoring)\b/i.test(msg) || /No change is required/i.test(msg)) {
-        warnings.push(msg)
-        continue
-      }
-      if (key === 'inherited') warnings.push(msg)
-      else errors.push(msg)
+      /* ★ 上游的报告分三类（checker.py 的 _provenance_categories）：
+           blocking  = 这一页的**错误**（会让检查器退出码变成 1）
+           introduced = 这一页的**警告**（result['warnings']）
+           inherited = 从母版/原型继承来的
+         上游 CLI 自己写得很直白（cli.py）：
+           "Warnings are advisory: they require no modification and do not
+            affect exit status; only errors make the command exit with status 1."
+         早先这里把 introduced 当成错误，于是**每一条上游警告都变成一次整页重问**：
+         实测 qwen3.8-27b 跑 5 页，4 次打回里有 3 次是这类警告
+         （「段落被拆成并列 <text>」这种建议）—— 思考开着时一次重问 100~900 秒。
+         现在按上游自己的口径二分：只有 blocking 拦页面。 */
+      if (key === 'blocking') errors.push(msg)
+      else warnings.push(msg)
     }
   }
   return { errors, warnings }
@@ -133,6 +139,17 @@ export async function createPmProject(opts) {
 
   const writeSpec = (text) => fs.writeFileSync(path.join(dir, 'design_spec.md'), text, 'utf8')
   const writeLock = (text) => fs.writeFileSync(path.join(dir, 'spec_lock.md'), text, 'utf8')
+  /**
+   * 文档属性（dc:title 等）。上游**故意不从页面内容猜标题**（builder.py:6377
+   * 「宁可空着也不猜」），它只认项目根下这份 `metadata.json`（cli.py:3762）。
+   * 不写它，导出的 .pptx 里 `dc:title` 就是空的，回读时只能落到 'Imported deck'。
+   */
+  const writeMeta = (meta) => {
+    const fields = Object.fromEntries(Object.entries(meta || {})
+      .filter(([, v]) => typeof v === 'string' && v.trim())
+      .map(([k, v]) => [k, v.trim()]))
+    fs.writeFileSync(path.join(dir, 'metadata.json'), JSON.stringify(fields, null, 2), 'utf8')
+  }
   /* 逐页重读的锁统一成 \n：Windows 写出的 CRLF 会让下游按行切的解析（提示词、
      审计、假模型）认不出小节，表现为「读到了锁但没读到字号」。 */
   const readLock = () => readText(path.join(dir, 'spec_lock.md')).replace(/\r\n/g, '\n')
@@ -372,7 +389,7 @@ export async function createPmProject(opts) {
 
   return {
     ok: true, dir, svgDir, format, paths: p, imagesDir,
-    scaffold, writeSpec, writeLock, readLock, readSpec, writePage, removePage, renumberPages, pageBrief, validate,
+    scaffold, writeSpec, writeLock, writeMeta, readLock, readSpec, writePage, removePage, renumberPages, pageBrief, validate,
     checkPage, checkFinal, writeNotes, syncIcons, finalizeSvg, exportPptx, dispose,
     generateImages, searchImage, narrate,
   }

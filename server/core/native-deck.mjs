@@ -52,6 +52,11 @@ export async function renderNativeDeck(convert, compact, opts = {}) {
   }
 
   const full = compact.compact === true ? convert.mod.expandDoc(compact) : compact
+  /* 标题要在写 .pptx **之前**定下来：写入器把 doc.title 落进 dc:title
+     （pptx-write/index.ts:243），回读、下载后再打开、导出文件名都跟着它走。
+     留到回读之后才改，就会出现「画布叫一个名字、文件属性叫另一个」。 */
+  const title = String(opts.title || compact.title || '').trim()
+  if (title) full.title = title
   const exported = await exportPptx(convert, JSON.stringify(full), { includeStates: false })
   const imported = await importPptx(convert, exported.bytes)
   const doc = imported && imported.doc
@@ -62,9 +67,9 @@ export async function renderNativeDeck(convert, compact, opts = {}) {
     throw err
   }
 
-  /* 回读时标题来自 pptx 的核心属性；没有就沿用生成时的那一个。 */
-  const title = String(opts.title || compact.title || doc.title || '').trim()
-  if (title && !String(doc.title || '').trim()) doc.title = title
+  /* 标题以生成时的规则为准，**覆盖**回读来的：读取器在 dc:title 为空时会兜底成
+     一个通用名（'Imported deck'），那不该变成课件的名字。 */
+  if (title) doc.title = title
 
   return {
     doc,

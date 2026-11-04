@@ -177,12 +177,15 @@ function openAiProvider({ baseUrl, apiKey, model, host, timeoutMs = DEFAULT_TIME
       const attempts = Number.isFinite(opts.retries) ? Math.max(0, opts.retries) : Math.max(0, retries)
       const onRetry = typeof opts.onRetry === 'function' ? opts.onRetry : null
       const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null
+      /* 原文回调（第 1 阶段用它逐页提取）。只在调用方真的要的时候才往下传 ——
+         第 2 阶段一页 SVG 300KB，每帧重传一遍全文是纯浪费。 */
+      const onText = typeof opts.onText === 'function' ? opts.onText : null
       /* ★ 多带的请求字段（比如「关掉思考」的 enable_thinking）。有些端点不认，
          那就退回不带它的版本（见 tryOnce 里的退路）—— 宁可慢，也不能因为一个
          开关就让整稿出不来。 */
       const extra = (opts.body && typeof opts.body === 'object') ? opts.body : null
       for (let attempt = 0; ; attempt++) {
-        const outcome = await tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgress, extra })
+        const outcome = await tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgress, onText, extra })
         if (outcome.ok) return { ...outcome.value, attempts: attempt + 1 }
         const retryable = outcome.retryable && attempt < attempts
         if (!retryable) throw outcome.error
@@ -220,7 +223,7 @@ export function thinkingBody(mode) {
 }
 
 /** 一次请求的成败；`retryable` 决定这条错误值不值得再来一次。 */
-async function tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgress, stream = true, extra = null }) {
+async function tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgress, onText = null, stream = true, extra = null }) {
   let res
   try {
     res = await fetch(endpoint, {
@@ -254,13 +257,13 @@ async function tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgr
     /* 不是每个兼容端点都认 stream:true（有的会 400）。这时候退回非流式再问
        一次 —— 宁可慢，也不能因为上游少一个能力就让整稿出不来。 */
     if (stream && (res.status === 400 || res.status === 422) && /stream/i.test(text)) {
-      return tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgress, stream: false, extra })
+      return tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgress, onText, stream: false, extra })
     }
     /* ★ 同一条退路，第二个用法：上游**不认我们多带的字段**（比如 enable_thinking）。
        报错形状还是 400/422 —— 这时把那些字段摘掉再问一次，模型就按它自己的默认来
        （该思考的照思考）。只退一次，不会变成无休止的重试。 */
     if (extra && Object.keys(extra).length && (res.status === 400 || res.status === 422)) {
-      return tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgress, stream, extra: null })
+      return tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgress, onText, stream, extra: null })
     }
     const kind = classifyUpstream(res.status, text)
     const raw = scrub(text, apiKey)
@@ -274,7 +277,13 @@ async function tryOnce({ endpoint, model, apiKey, messages, limit, host, onProgr
 
   let completion
   try {
-    completion = await readCompletion(res, { onProgress })
+    /* ★ 这一次尝试**从头开始**：先通知观察者「之前收到的作废」。
+       为什么必须有这一步：这一层是传输层，它会在抖动时重发一次（换句话说，
+       上游会把同一份计划从头写一遍）。第 1 阶段的增量提取器已经交出去过
+       几页了 —— 不清掉的话，用户会看到「第 1 页」出现两次。
+       规划校验不过后的第二轮也走这里，效果一样。 */
+    if (onText) { try { onText('', { reset: true }) } catch { /* 观察者不影响读取 */ } }
+    completion = await readCompletion(res, { onProgress, onText })
   } catch (e) {
     /* 流里带着 error 帧：上游明说了原因，不是网络问题。 */
     if (e && e.upstreamStreamError) {

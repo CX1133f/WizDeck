@@ -96,15 +96,22 @@ export function loadConfig(env = process.env, opts = {}) {
            第 1 阶段（规划，决定讲什么）：思考开 107.9 秒 / 关 35.0 秒（3.1 倍），
              两版的页型、节奏、听众变化、页间关系一致 —— 值得关，**默认关**。
              （用户自己的 qwen3.8-27b 上是 147.5 秒 vs 37.5 秒，3.9 倍。）
-             兜底：第一轮没过校验会自动升级成「想得深」再问一次，难材料不会变死路。
-           第 2 阶段（逐页画版面，照着合同执行）：关掉后模型自检变弱，版面几何
-             大量越界（实测 3 页里 2 页被打回跳过） —— 别关。
+           第 2 阶段（逐页画版面，照着合同执行）：**现在也默认关**。
+             早先的结论是「别关」（实测 3 页里 2 页被打回跳过），但那是在**两个
+             前提都不成立**的情况下测的：①上游的警告被宿主当成了错误（于是
+             「段落被拆成并列 <text>」这种建议也变成一次整页重问）；②版面越界
+             没有就地修（于是差一点的越界也变成一次整页重问）。
+             这两处修好之后，在用户自己的 qwen3.8-27b 上实测（5 页 · 并发 3）：
+               思考 auto（默认）：第 2 阶段 1609 秒，**3 页撞 900 秒超时被丢掉**
+               思考 off：第 2 阶段 84.6 秒，**5 页全出**
+             保险：关思考这一条走不通时，会自动升级成「想得深」再画一遍
+             （见 design.mjs 的 thinkModes）—— 慢，但这一页不会丢。
          取值 on / off / auto：
            auto = 不带这个参数，让模型按它自己的默认来（端点不认也不会挂）；
            off = 明确关掉思考。
          ★ 端点不认这个参数时，ai.mjs 会自动摘掉它重问一次（退回该模型的默认）。 */
       thinkingOutline: String(env.WIZDECK_AI_THINKING_OUTLINE || 'off').toLowerCase(),
-      thinkingDesign: String(env.WIZDECK_AI_THINKING_DESIGN || 'auto').toLowerCase(),
+      thinkingDesign: String(env.WIZDECK_AI_THINKING_DESIGN || 'off').toLowerCase(),
       provider: overrides.aiProvider || null,
       /* 网页配置默认开启；部署方可以用 WIZDECK_AI_WEB_CONFIG=0 关掉，只留环境变量。 */
       webConfig: String(env.WIZDECK_AI_WEB_CONFIG || '') !== '0',

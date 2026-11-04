@@ -107,13 +107,57 @@ try {
   check('首屏的表单填得上（材料 / 听众 / 页数）', filled.material && filled.audience && filled.pages, JSON.stringify(filled))
   await cdp.evaluate(`(() => { document.querySelector('.wd-gen-go').click(); return true })()`)
 
-  const outlineUp = await waitFor(cdp.evaluate, `!!document.querySelector('.wd-outline')`, 60_000)
+  /* ★ 同一套卡片，边写边填。点下去的那一屏就该是**最终那套版式**（空的、禁用
+     的），不是另一套只读页卡；写完只是填值与解禁。这里钉两件事：
+       1) 规划中摘要卡 / 页面结构 / 底部动作条都在场；
+       2) 页卡是「添」进列表的，不是整屏重画 —— 重画会让已经在场的节点脱开
+          （isConnected 变 false），用户滚到的位置也会被抹掉。 */
+  const planningUp = await waitFor(cdp.evaluate, `!!document.querySelector('.wd-outline.is-planning')`, 20_000)
+  check('点下去就是最终那套版式（不是另一屏只读预览）', planningUp)
+  const planningShape = await cdp.evaluate(`(() => {
+    const sum = document.querySelector('.wd-card .gen-summary');
+    return {
+      summary: !!sum,
+      summaryLocked: !!sum?.disabled,
+      struct: !!document.querySelector('.wd-outline-structhead'),
+      retry: !!document.querySelector('.wd-outline-foot .wd-gen-back'),
+      buildHidden: !!document.querySelector('.wd-gen-build')?.hidden,
+      cards: document.querySelectorAll('.wd-card').length,
+    };
+  })()`)
+  check('规划中卡片与动作条都在场（摘要禁用、「确认生成」先藏起来）',
+    planningShape.summary && planningShape.summaryLocked && planningShape.struct
+    && planningShape.retry && planningShape.buildHidden && planningShape.cards >= 2,
+    JSON.stringify(planningShape))
+  /* 钉住这一屏的那个节点：流式与写完都只能在它身上填内容。整屏重建会让它
+     isConnected 变 false（用户的滚动位置也随之丢掉）—— 那正是这次要消灭的。
+     不去抓「某一行的只读态」：本地假上游可能一口气全到，那一瞬间不可观察。 */
+  await cdp.evaluate(`(() => { window.__shell = document.querySelector('.wd-outline'); return !!window.__shell })()`)
+
+  /* ★ 等的是**可编辑**的大纲，不是「有 .wd-outline 这个容器」。
+     规划阶段流式出来的那几页也是 .wd-outline-row（带 .is-live，只读预览）——
+     等错了信号就会在流到一半时把预览行当成可编辑行来读，直接崩。 */
+  const outlineUp = await waitFor(cdp.evaluate, `!!document.querySelector('.wd-outline-row:not(.is-live)')`, 60_000)
   check('点「生成大纲」之后出现了可编辑大纲', outlineUp)
+  const unlocked = await cdp.evaluate(`(() => ({
+    planning: !!document.querySelector('.wd-outline.is-planning'),
+    summaryLocked: !!document.querySelector('.wd-card .gen-summary')?.disabled,
+    liveLeft: document.querySelectorAll('.wd-outline-row.is-live').length,
+    buildShown: !document.querySelector('.wd-gen-build')?.hidden,
+    addShown: !document.querySelector('.wd-outline-add')?.hidden,
+    shellSurvived: !!window.__shell && window.__shell.isConnected === true,
+    rowsInShell: document.querySelectorAll('.wd-outline-row').length,
+  }))()`)
+  check('写完只是填值与解禁：规划态消失，摘要与加页可用',
+    !unlocked.planning && !unlocked.summaryLocked && unlocked.liveLeft === 0
+    && unlocked.buildShown && unlocked.addShown, JSON.stringify(unlocked))
+  check('写完没有重建整屏（还是点下去那一屏的那个节点）',
+    unlocked.shellSurvived && unlocked.rowsInShell >= 4, JSON.stringify(unlocked))
   const outline = await cdp.evaluate(`(() => {
-    const rows = [...document.querySelectorAll('.wd-outline-row')].map((r) => ({
-      kind: r.querySelector('.ol-kind').value,
-      title: r.querySelector('.ol-title').value,
-      points: r.querySelector('.ol-points').value.trim(),
+    const rows = [...document.querySelectorAll('.wd-outline-row:not(.is-live)')].map((r) => ({
+      kind: (r.querySelector('.ol-kind') || {}).value || '',
+      title: (r.querySelector('.ol-title') || {}).value || '',
+      points: ((r.querySelector('.ol-points') || {}).value || '').trim(),
     }));
     return {
       rows,
@@ -161,6 +205,41 @@ try {
     cards.kinds === cards.rows && cards.notes === cards.rows, `${cards.kinds} 下拉 / ${cards.notes} 备注 / ${cards.rows} 页`)
   check('底部是常驻的操作条（重新生成 + 生成 PPT）',
     cards.foot && cards.footButtons === 2, `${cards.footButtons} 个按钮`)
+
+  /* 页型下拉的「重影」：胶囊自己有边框，下拉自己还有一条聚焦光晕，
+     两个蓝框套在一起、中间夹一段白 —— 看着像控件被画了两遍。
+     聚焦指示应该只有胶囊那一圈。
+     聚焦方式用**键盘 Tab**：无头里 element.focus() 不会让 :focus 生效
+     （量到的「没有光晕」是假的，那正是这个 bug 最初被漏掉的原因）；
+     真鼠标点击又会把原生下拉的弹层留在屏幕上，那是个嵌套消息循环，
+     会把渲染进程卡住 —— 后面的 Page.navigate 就永远等不到 load。 */
+  const kindTitle = await cdp.evaluate(`(() => {
+    const r = document.querySelector('.wd-outline-row .ol-title').getBoundingClientRect();
+    return { x: r.x + 5, y: r.y + r.height / 2 };
+  })()`)
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: kindTitle.x, y: kindTitle.y, button: 'left', clickCount: 1 })
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: kindTitle.x, y: kindTitle.y, button: 'left', clickCount: 1 })
+  await new Promise((r) => setTimeout(r, 250))
+  await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 })
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 })
+  await new Promise((r) => setTimeout(r, 250))
+  const focus = await cdp.evaluate(`(() => {
+    const wrap = document.querySelector('.wd-outline-row .ol-kindwrap');
+    const sel = wrap.querySelector('.ol-kind');
+    return {
+      focused: sel.matches(':focus'),
+      selShadow: getComputedStyle(sel).boxShadow,
+      wrapShadow: getComputedStyle(wrap).boxShadow,
+      carets: document.querySelectorAll('.ol-kindwrap .ol-caret').length,
+      caretsInRows: document.querySelectorAll('.wd-outline-row').length,
+    };
+  })()`)
+  check('页型下拉真的被聚焦了（这一条不许空过）', focus.focused)
+  check('页型下拉聚焦时只有一圈指示（下拉自己不画第二圈）',
+    focus.selShadow === 'none' && focus.wrapShadow !== 'none',
+    `下拉 ${focus.selShadow} / 胶囊 ${focus.wrapShadow}`)
+  check('页型下拉的箭头是自己画的（不是系统那个）',
+    focus.carets === focus.caretsInRows, `${focus.carets} 个箭头 / ${focus.caretsInRows} 页`)
 
   /* ── 2. 改一页标题，再生成原生 PPT ──────────────────────────────────── */
   console.log('\n— 改一页的标题，点「生成原生 PPT」—')

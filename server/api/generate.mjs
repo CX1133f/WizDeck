@@ -177,7 +177,7 @@ export function registerGenerateRoutes(router, ctx, prefix) {
 
      做成一个函数是有原因的：**流式与非流式共用同一段逻辑**，两条路给出的
      大纲必须一模一样（否则用户会碰到「有时有进度有时没有」这种怪事）。 */
-  const buildOutline = async (body, onProgress) => {
+  const buildOutline = async (body, onProgress, onPage, onReset) => {
     const input = readOutlineInput(body, config)
     const t0 = Date.now()
     const size = input.size || { width: 1920, height: 1080 }
@@ -202,6 +202,10 @@ export function registerGenerateRoutes(router, ctx, prefix) {
       /* 「要不要先想」：这一阶段决定讲什么，默认 auto（端点不认就自动摘掉）。 */
       thinking: readThinking(body, config.ai.thinkingOutline),
       onProgress,
+      /* ★ 增量：模型逐页写计划，写完一页就推一页（界面当场显示）。
+         onReset 用来作废上一轮（上游重发时）。 */
+      onPage,
+      onReset,
     })
     const warnings = [...out.warnings]
     if (input.materialMeta.truncated) {
@@ -271,6 +275,15 @@ export function registerGenerateRoutes(router, ctx, prefix) {
     const send = (event) => {
       try { res.write(`data: ${JSON.stringify(event)}\n\n`) } catch { /* 客户端已断开 */ }
     }
+    /* ★ 保活：模型慢的时候（实测一页 400~640 秒），流上会**一个字节都没有**
+       地静默好几分钟。客户端与代理的空闲超时会把这���流掐断 ——
+       undici 的 body timeout 是 300 秒，nginx 的 proxy_read_timeout 默认 60 秒。
+       每 15 秒写一个 SSE 注释行：注释对客户端不可见（只认 data: 行），
+       但足以让连接不被判死。 */
+    const keepalive = setInterval(() => {
+      try { res.write(': keepalive\n\n') } catch { /* 客户端已断开 */ }
+    }, 15_000)
+    if (typeof keepalive.unref === 'function') keepalive.unref()
     try {
       send({ type: 'stage', stage: 'plan' })
       const out = await buildOutline(body, (x) => send({
@@ -279,7 +292,13 @@ export function registerGenerateRoutes(router, ctx, prefix) {
         /* 思考了多少字：推理模型先「想」再写正文，只报正文的话这段是空白。 */
         reasoningChars: x.reasoningChars || 0,
         ms: x.ms,
-      }))
+      }), (page, index) => {
+        /* 一页写完了 —— 立刻推出去，界面不用等整份计划。 */
+        send({ type: 'outline-page', index, page })
+      }, () => {
+        /* 上游把这一轮推倒了重来：之前推出去的页作废。 */
+        send({ type: 'outline-restart' })
+      })
       send({ type: 'done', ...out })
     } catch (e) {
       send({
@@ -288,6 +307,7 @@ export function registerGenerateRoutes(router, ctx, prefix) {
         detail: (e && (e.detail || e.message)) || '规划没有成功',
       })
     } finally {
+      clearInterval(keepalive)
       try { res.end() } catch { /* ignore */ }
     }
   })
@@ -370,7 +390,8 @@ export function registerGenerateRoutes(router, ctx, prefix) {
     })
     const convert = await ctx.getConvert()
     const native = await renderNativeDeck(convert, built.doc, {
-      title: built.doc.title || input.title,
+      /* 标题的规则：填了主题用主题，没填才用 AI 总结的那一个。 */
+      title: String(input.topic || '').trim() || input.title || built.doc.title,
     })
     const warnings = [...built.warnings, ...nativeReportWarnings(native)]
     const deck = await store.create({
@@ -496,7 +517,7 @@ export function registerGenerateRoutes(router, ctx, prefix) {
       warnings.push('这一稿没有原生表格 / 图表：材料里没有成组的可比数据')
     }
     const deck = await store.create({
-      title: out.doc.title || input.title || input.topic || '未命名演示',
+      title: out.doc.title || input.topic || input.title || '未命名演示',
       doc: out.doc,
       theme: input.theme,
       model: provider.model,
@@ -560,6 +581,15 @@ export function registerGenerateRoutes(router, ctx, prefix) {
     const send = (event) => {
       try { res.write(`data: ${JSON.stringify(event)}\n\n`) } catch { /* 客户端已断开 */ }
     }
+    /* ★ 保活：这一段最安静 —— 模型画一页要几百秒（慢模型实测 400~640 秒），
+       流上会一个字节都没有地静默好几分钟。客户端与代理的空闲超时会把它掐断
+       （undici 的 body timeout 300 秒、nginx 的 proxy_read_timeout 60 秒）。
+       每 15 秒写一个 SSE 注释行：注释对客户端不可见（只认 data: 行），
+       但足以让连接不被判死。 */
+    const keepalive = setInterval(() => {
+      try { res.write(': keepalive\n\n') } catch { /* 客户端已断开 */ }
+    }, 15_000)
+    if (typeof keepalive.unref === 'function') keepalive.unref()
     try {
       const input = readDeckInput(body, config)
       const resolved = pipeline.provider()
@@ -604,7 +634,7 @@ export function registerGenerateRoutes(router, ctx, prefix) {
         warnings.push(`原生对象：${parts.join('、')}（在 PowerPoint 里可编辑、可改数）`)
       }
       const deck = await store.create({
-        title: out.doc.title || input.title || input.topic || '未命名演示',
+        title: out.doc.title || input.topic || input.title || '未命名演示',
         doc: out.doc,
         theme: input.theme,
         model: provider.model,
@@ -646,6 +676,7 @@ export function registerGenerateRoutes(router, ctx, prefix) {
         detail: (e && e.detail) || (e && e.message) || '服务内部出错',
       })
     } finally {
+      clearInterval(keepalive)
       try { res.end() } catch { /* ignore */ }
     }
   })

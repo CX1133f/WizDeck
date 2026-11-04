@@ -133,10 +133,17 @@ export function flattenContent(content) {
  * 不认的走 JSON，调用方拿到的形状一样。
  *
  * @param {Response} res
- * @param {{onProgress?: (info: {chars: number, ms: number}) => void}} opts
+ * @param {{onProgress?: (info: {chars: number, ms: number}) => void,
+ *          onText?: (text: string, meta: {reset: boolean}) => void}} opts
+ *
+ * `onText` 是**原文回调**：每收到一点正文就把「到目前为止的全文」交给调用方。
+ * 为什么单开一个回调而不把它塞进 onProgress：onProgress 每 1.5 秒报一次，
+ * 而第 2 阶段一页 SVG 有 300KB —— 每 1.5 秒重传一遍全文是纯浪费。第 1 阶段
+ * 的计划只有几十 KB，但它要的是**逐字增长**的原文，不是每 1.5 秒一个快照。
  */
 export async function readCompletion(res, opts = {}) {
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null
+  const onText = typeof opts.onText === 'function' ? opts.onText : null
   const contentType = String((res.headers && res.headers.get && res.headers.get('content-type')) || '')
   if (!contentType.includes('text/event-stream')) {
     const text = await res.text()
@@ -145,6 +152,8 @@ export async function readCompletion(res, opts = {}) {
     if (!payload) return { text: '', usage: null, finishReason: null, streamed: false }
     const choice = payload.choices && payload.choices[0]
     const content = choice && choice.message && choice.message.content
+    /* 非流式：一次性给全文。调用方要的是「增量」，这里只能给一个终点快照。 */
+    if (onText) { try { onText(flattenContent(content), { reset: false }) } catch { /* 观察者不影响读取 */ } }
     return {
       text: flattenContent(content),
       usage: payload.usage || null,
@@ -185,7 +194,12 @@ export async function readCompletion(res, opts = {}) {
     if (!choice) return
     if (choice.finish_reason) finishReason = choice.finish_reason
     const delta = choice.delta || {}
-    if (delta.content) text += flattenContent(delta.content)
+    if (delta.content) {
+      text += flattenContent(delta.content)
+      /* 原文回调：每帧给一次「到目前为止的全文」。第 1 阶段靠它逐页提取，
+         第 2 阶段不接这个回调（300KB 的 SVG 没必要每帧重传）。 */
+      if (onText) { try { onText(text, { reset: false }) } catch { /* 观察者不影响读取 */ } }
+    }
     /* 推理模型的思考过程不混进正文（它是给人看的，不是版面），但计入进度。 */
     if (delta.reasoning_content) reasoningChars += String(delta.reasoning_content).length
   }

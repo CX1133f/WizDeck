@@ -21,6 +21,7 @@
    用法：node scripts/test-hifidelity-export.mjs
    ========================================================================== */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { startServer, ROOT } from './lib/server.mjs'
 import { launchCdp, waitFor } from './lib/cdp.mjs'
@@ -186,6 +187,37 @@ try {
     fs.mkdirSync(path.join(ROOT, 'tmp'), { recursive: true })
     fs.writeFileSync(path.join(ROOT, 'tmp', 'hifidelity.pptx'), bin)
     console.log('  已保存 tmp/hifidelity.pptx')
+  }
+
+  /* ── 3. 图标：编译目录里必须有 icons/ ──────────────────────────────────
+     SVG 里带 <use data-icon="…"> 时，上游按 resource_root 找 <root>/icons
+     （vendor resource_paths.py:97）。宿主兜底编译的 resource_root 是一个临时
+     目录 —— 图标不搬过去，编译器就说「Project-local icon directory is
+     missing」，整稿死在编译这一步（实测过一次）。 */
+  console.log('\n— 图标池子：编译目录里要有 icons/ —')
+  {
+    const { createNative } = await import('../server/core/native.mjs')
+    const nat = createNative({ root: ROOT, workDir: fs.mkdtempSync(path.join(os.tmpdir(), 'wd-native-icons-')) })
+    const libIcon = path.join(ROOT, 'vendor', 'ppt-master-main', 'skills', 'ppt-master', 'templates', 'icons', 'tabler-filled', 'clock.svg')
+    const page = {
+      name: 'icons',
+      svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" width="1920" height="1080" data-pptx-page-role="content">'
+        + '<g id="icon" data-pptx-bounds="100 100 120 120"><use data-icon="tabler-filled/clock" x="100" y="100" width="120" height="120"/></g></svg>',
+    }
+    let failed = null
+    try {
+      await nat.compile({ svgs: [page], width: 1920, height: 1080, title: 'icons-missing' })
+    } catch (e) { failed = e }
+    check('✗ 没有图标池子时编译失败（上游会拒）', !!failed, failed ? '' : '居然编过了')
+    check('★ 失败原因说的是图标目录',
+      !!failed && /icon/i.test(String(failed.detail || failed.message)),
+      String(failed && (failed.detail || failed.message)).slice(0, 160))
+
+    const iconDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wd-iconpool-'))
+    fs.mkdirSync(path.join(iconDir, 'tabler-filled'), { recursive: true })
+    fs.copyFileSync(libIcon, path.join(iconDir, 'tabler-filled', 'clock.svg'))
+    const ok = await nat.compile({ svgs: [page], width: 1920, height: 1080, title: 'icons-ok', iconsDir: iconDir })
+    check('★ 给了图标池子就能编过', !!ok && !!ok.bytes && ok.bytes.length > 1000, `${ok && ok.bytes && ok.bytes.length} B`)
   }
   } // if (canNative)
 

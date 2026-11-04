@@ -31,15 +31,16 @@ import path from 'node:path'
 import { AppError } from './errors.mjs'
 import { THEMES } from './build-deck.mjs'
 import { thinkingBody } from './ai.mjs'
-import { auditSvg, buildContract, contractLines, inventorySvg, parseColor, scaleRolePairs } from './theme.mjs'
+import { auditSvg, buildContract, contractLines, inventorySvg, parseColor, repairSvg, scaleRolePairs } from './theme.mjs'
 import { createQuality, formatForCanvas } from './quality.mjs'
 import { getStyle, styleBrief } from './styles.mjs'
 import { auditNativeObjects, injectNativeObjects, SLOT_ID } from './native-objects.mjs'
+import { expandModuleBounds, parseOverflowErrors, rootGroups } from './svg-bounds.mjs'
 import { inspectPptx } from './pptx-inspect.mjs'
 import { createPmProject, skillPaths } from './pm-project.mjs'
 import { applyOutlineEdits, buildArtifacts } from './strategist.mjs'
 import { executorRole, lockValue, slotProtocol } from './executor-role.mjs'
-import { syncableRefs, usedIconRefs } from './icon-catalog.mjs'
+import { syncableRefs, usedIconRefs, qualifyIconRefs } from './icon-catalog.mjs'
 import { brandBrief, brandPalette, getBrand } from './brands.mjs'
 import {
   acquireImages, collectImageFiles, imageBrief, normalizeImageMode, patchImageSection, patchLockImages,
@@ -217,6 +218,11 @@ export function contractPrompt(size, contract, style, opts = {}) {
     `5. 文字不得溢出它的模块区超过 5%（超过即 fail）。按字号估算行数再决定框高，不要靠裁切。`,
     `   ★ 更要紧的是：检查器连**文字比 bounds 高出 1.6px**（0.8%）都会拒，`,
     `   所以 data-pptx-bounds 要比文字实际占的地方**宽一圈**，四周各留 10% 余量。`,
+    `5b. ★ **同一段的多行怎么写**：各写一个并列的 \`<text>\`（x 相同、y 按行距递增），`,
+    `   上游的 flatten_tspan 会把它们自动合并成一段（它只会给一句建议，不是错误）。`,
+    `   ★ **不要用 \`<tspan>\`**：带 x/y/dy 的 tspan 必须是 \`<text>\` 的直接子元素，`,
+    `   一旦写成 tspan 套 tspan，上游直接判「contains a nested <tspan> with x」，整页重问。`,
+    `   语义上独立的文字框（标题 / 注解 / 另一个卡片）本来就该各写各的 \`<text>\`。`,
     `6. 禁止：\`@font-face\`；\`<style>\` 里的外部字体；\`<foreignObject>\`；\`<script>\`；外链 \`<image href="http..."\`。`,
     ...(opts.images ? [
       `6b. 这一稿**有配图**：只能用本页提示里列出的图片文件，写法固定为`,
@@ -309,7 +315,7 @@ export function pageRole(kind) {
  * 但**内容那一段永远在**：brief 是投影，人改过的大纲才是权威；没有 Python
  * （拿不到 brief）时，它更是模型唯一拿得到的内容。
  */
-export function pagePrompt({ topic, title, outline, index, size, theme, kind, anchor, style, brief, globalCtx, lock, template, images, brandText }) {
+export function pagePrompt({ topic, title, outline, index, size, theme, kind, anchor, style, brief, globalCtx, lock, template, images, brandText, iconLibrary }) {
   const page = outline[index] || {}
   const plan = outline
     .map((o, i) => `${i === index ? '▶' : ' '} ${i + 1}. ${o.title || o.name || ''}`)
@@ -340,8 +346,13 @@ export function pagePrompt({ topic, title, outline, index, size, theme, kind, an
     theme ? `配色基调：${theme}` : '',
     /* 品牌身份：颜色分工、字体、语气、图标家族 —— 与风格（方法）叠加，身份优先。 */
     brandText ? `本次品牌身份（守住它）：${brandText.split('\n').join('；')}` : '',
-    /* 图标：规划期选过库、逐个验过名，这里只给**这一页**该用的那几个。 */
-    (page.icons && page.icons.length) ? `本页可用的图标（只用这些名字，写法见系统提示词的图标段）：${page.icons.join(' / ')}` : '',
+    /* 图标：规划期选过库、逐个验过名，这里只给**这一页**该用的那几个。
+       ★ 写法必须给全：上游要的是「库/名字」的完整标识
+       （`data-icon="tabler-outline/chart-bar"`），只写名字会被判
+       「data-icon must be a complete project-local library/name identifier」整页打回。 */
+    (page.icons && page.icons.length)
+      ? `本页可用的图标（写成 \`<use data-icon="${iconLibrary ? `${iconLibrary}/` : ''}<名字>" x="…" y="…" width="40" height="40" fill="…"/>\`，**只用这几个**：${(iconLibrary ? page.icons.map((n) => `${iconLibrary}/${n}`) : page.icons).join(' / ')}）`
+      : '',
     style ? `本次风格：${style}（全篇保持这个方法与视觉习惯）` : '',
     /* 跨页一致：并发化之后没有「上一页」可参考，每页拿到**同一份**全篇锚点
        （契约里的语义角色分工 + 字号阶梯）。它比「上一页用了什么」更稳：漂移
@@ -399,25 +410,15 @@ export function pagePrompt({ topic, title, outline, index, size, theme, kind, an
 
 /* ── 校验器 ─────────────────────────────────────────────────────────────── */
 
+/* 上游给这些角色的根组开了「重叠豁免」（checker.py 的 _STRUCTURAL_ROLES）：
+   整幅底色、页眉页脚、装饰件本来就压着内容，不算模块区打架。宿主提前拦的
+   时候必须用同一份名单，否则模型照提示词画整幅底色就被白打回一次。 */
+const STRUCTURAL_ROLES = new Set([
+  'background', 'chrome', 'decoration', 'footer', 'header', 'logo', 'page-number', 'watermark',
+])
+
 const NAMED_ENTITIES = /&(?:mdash|ndash|copy|reg|hellip|rarr|larr|harr|middot|nbsp|bull|lsquo|rsquo|ldquo|rdquo|minus|deg|plusmn|times|divide|frac12|sup2|sup3|eacute|agrave|uuml|ccedil|ordm|sect|para|dagger|permil|euro|pound|yen|cent);/g
-/** 只取根级的 <g ...>：靠深度扫描，嵌套实现组不管（契约允许匿名）。 */
-function rootGroups(svg) {
-  const out = []
-  let depth = 0
-  const re = /<svg\b|<\/svg>|<g\b[^>]*?(\/?)>|<\/g>/gi
-  let m
-  while ((m = re.exec(svg))) {
-    const tok = m[0]
-    if (/^<svg\b/i.test(tok)) { depth = 1; continue }
-    if (tok === '</g>') { depth = Math.max(0, depth - 1); continue }
-    if (/^<g\b/i.test(tok)) {
-      if (depth === 1 && !m[1]) out.push(tok)     /* 根级且非自闭合 */
-      if (!m[1]) depth += 1
-      continue
-    }
-  }
-  return out
-}
+/* 根级 <g> 的扫描搬到了 svg-bounds.mjs（越界就地修要用同一份实现，别写两套）。 */
 
 /**
  * 产出前的本地校验。目的是**省一次模型往返**：模型最常见的错法在这里就挡掉，
@@ -461,18 +462,31 @@ export function validateSvg(svg, size = DEFAULT_SIZE, imagePool = []) {
   if (noBounds.length) {
     errors.push(`${noBounds.length} 个根级 <g> 缺 data-pptx-bounds="x y w h"（§4.3 必须）`)
   }
-  /* 根组重叠：契约超过 1px 就 fail，这里提前拦，省一次编译往返 */
+  /* 根组重叠：契约超过 1px 就 fail，这里提前拦，省一次编译往返。
+     ★ 口径必须和上游一致（checker.py 的 _root_module_overlap_exempt）：
+       上游给「结构性根组」开了豁免 —— data-pptx-role ∈ {background, chrome,
+       decoration, footer, header, logo, page-number, watermark} 的根组
+       不参与重叠判定（整幅底色本来就压着内容）。
+       而宿主的提示词第 4 条明说「背景图、整幅压色/装饰矩形可以留在根上」——
+       早先这里不豁免，模型照提示词画了整幅底色就被打回重问（一次几百秒）。 */
   const zones = groups.map((g) => {
     const m = /data-pptx-bounds\s*=\s*"(-?[\d.]+) (-?[\d.]+) ([\d.]+) ([\d.]+)"/.exec(g)
-    return m ? { x: +m[1], y: +m[2], w: +m[3], h: +m[4] } : null
+    const role = /data-pptx-role\s*=\s*"([^"]*)"/i.exec(g)
+    return m ? { x: +m[1], y: +m[2], w: +m[3], h: +m[4], role: role ? role[1].trim().toLowerCase() : '' } : null
   }).filter(Boolean)
   for (let i = 0; i < zones.length; i++) {
     for (let j = i + 1; j < zones.length; j++) {
       const a = zones[i], b = zones[j]
+      /* 上游是「有一边是结构性根组就跳过这一对」，这里照抄。 */
+      if (STRUCTURAL_ROLES.has(a.role) || STRUCTURAL_ROLES.has(b.role)) continue
       const ow = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
       const oh = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
       if (ow > 1 && oh > 1) {
-        errors.push(`根组 ${i + 1} 与 ${j + 1} 重叠 ${Math.round(ow)}×${Math.round(oh)}px（§4.3 超过 1px 即失败）`)
+        /* 报错要说人话：模型看得到的是「哪两个根组、差多少」，但它更该知道
+           **怎么改** —— 整幅底色要声明角色，其余根组之间要留空隙。
+           不然这一页会被反复打回（实测 9 页里有一页连打回两次都没改对）。 */
+        errors.push(`根组 ${i + 1} 与 ${j + 1} 重叠 ${Math.round(ow)}×${Math.round(oh)}px（§4.3 超过 1px 即失败）：` +
+          `整幅底色/装饰请声明 data-pptx-role="background" 或 "decoration"，其余根组之间要留出空隙、不许压在一起`)
         break
       }
     }
@@ -687,6 +701,11 @@ export function createDesigner(deps) {
     let project = null
     let role = null
     const route = { mode: 'host', roleFiles: [], validateErrors: [], gateErrors: [] }
+    /* 标题的规则：**填了主题就用主题，没填才用 AI 总结的那一个**（project_name）。
+       这个值同时是三件事 —— 画布标题、「我的课件」里的名字、导出文件名。
+       不能拿回读来的标题当权威：上游故意把 `dc:title` 留空（不从页面内容猜），
+       于是回读永远给一个 'Imported deck'。 */
+    const deckTitle = String(input.topic || '').trim() || String(input.title || '').trim()
     /* 图片：规划器要的那几张 + 取图方式（off / ai / web / auto）。
        默认关 —— 取图要外部服务与时间，不该在用户没要求时发生。 */
     const plannedImages = (input.plan && Array.isArray(input.plan.images)) ? input.plan.images : []
@@ -736,6 +755,19 @@ export function createDesigner(deps) {
             statuses: imageStatuses,
           }
           emit({ type: 'stage', stage: 'images', requested: plannedImages.length, ready: acquired.pool.length })
+        } else if (imageMode !== 'off') {
+          /* ★ 用户明确选了配图，但规划器**一张图都没提** —— 整段取图被跳过，
+             稿子里自然零张图。这以前是**一声不吭**的：用户选着「AI 配图」，
+             等了两三分钟，什么都没发生，也没人告诉他为什么。
+
+             这里说清楚是哪一环没给出请求：规划器没提（多半是模型没在骨架里
+             找到 images 字段），还是这一稿确实没有需要配图的页。 */
+          postWarningsOnce(
+            imageMode === 'web'
+              ? '选了网络搜图，但这一稿没有需要配图的页 —— 规划器没给出任何图片请求'
+              : '选了 AI 配图，但这一稿没有需要配图的页 —— 规划器没给出任何图片请求（换个材料或页数再试）',
+          )
+          route.images = { requested: 0, ready: 0, statuses: {} }
         }
         const v = await project.validate()
         route.validateErrors = v.errors
@@ -787,6 +819,8 @@ export function createDesigner(deps) {
       return need
     }
     /* 这一稿的图标数：规划期定的清单先进池子，页里临时用到的再补。 */
+    /* 这一稿用哪个图标库（规划期选好并逐个验过名）。 */
+    const planIconLibrary = (input.plan && input.plan.icon_library) || ''
     const plannedIcons = (input.plan && input.plan.icon_inventory && input.plan.icon_library)
       ? input.plan.icon_inventory.map((n) => `${input.plan.icon_library}/${n}`)
       : []
@@ -848,16 +882,40 @@ export function createDesigner(deps) {
           brandText: brand ? brandBrief(brand) : '',
           /* 这一页的配图：文件名、引用写法、署名要求。 */
           images: pageImages,
+          /* 图标库：页提示要给「库/名字」的完整标识（上游硬规则）。 */
+          iconLibrary: planIconLibrary,
         }),
       })
 
       let svg = ''
       let soft = []
+      /* 这一页被就地修过的地方（颜色 / 字号 / 没登记的字体属性）。 */
+      const pageRepairs = []
       let verdict = { ok: false, errors: ['未产出'], warnings: [] }
       /* 检查器是先写文件再验的：这一页最终没用时，那份文件必须删掉。 */
       let pageFile = ''
       const t0 = Date.now()
       emit({ type: 'page-start', index: i, title: outline[i].title || '' })
+      /* ★ 版面越界**就地修**（见 svg-bounds.mjs）：实测最常见的打回原因就是
+         「根模块声明的框装不下自己画的字」。上游自己给的修法是扩边界 ——
+         那是纯元数据改动（画面一个像素不动），比「让模型重排文字」省掉
+         一次整页重问（几百秒）。只有扩了还不行，才真的回喂给模型。
+         两条检查路径（上游工程 / 独立检查器）共用这一份，别写两套。 */
+      const repairOverflow = (svgText, errors) => {
+        const fixes = parseOverflowErrors(errors)
+        if (!fixes.length) return null
+        const grown = expandModuleBounds(svgText, fixes, { size })
+        /* 没修上的也要记账：为什么没修（压到邻居 / 溢出太大 / 越出画布）
+           是排查「这页为什么又被重问」的第一手线索，不能悄悄咽掉。 */
+        for (const s of grown.skipped) pageRepairs.push({ kind: 'bounds-skip', from: s.id, to: s.why })
+        return grown
+      }
+      /* ★ 保险：先用**快路径**画（默认关思考，实测快 10~20 倍），画不出来再用
+         「想得深」再画一遍 —— 与第 1 阶段同一个思路（快路径先走，不过就升级）。
+         以前没有这层保险时，「关思考」意味着一页不合格就**整页丢掉**；
+         现在最坏情况只是这一页慢一点，不会少一页。 */
+      const thinkModes = String(input.thinking || 'auto').toLowerCase() === 'off' ? ['off', 'on'] : [input.thinking || 'auto']
+      for (const thinkMode of thinkModes) {
       for (let attempt = 0; attempt <= retries; attempt++) {
         let r
         try {
@@ -866,7 +924,7 @@ export function createDesigner(deps) {
             /* 「要不要先想」：逐页画版面是**照着合同执行**（契约、执行锁、槽位
                协议都写死了），思考的边际收益比规划阶段低得多，而它是最慢的一步。
                auto = 不带这个字段，让模型按自己的默认来。 */
-            body: thinkingBody(input.thinking),
+            body: thinkingBody(thinkMode),
             /* 传输抖动不静默：让界面知道"这一页在重试"，而不是干等 900 秒。 */
             onRetry: (x) => emit({ type: 'page-retry', index: i, attempt: x.attempt, waitMs: x.waitMs, detail: x.reason }),
             /* 一页 SVG 要写好几分钟：没有进度，用户只能对着一个不动的界面猜
@@ -894,23 +952,92 @@ export function createDesigner(deps) {
           verdict = { ok: false, errors: [e.message || String(e)], warnings: [] }
         }
         if (parsed) {
+          /* 把「差一点」的越界**就地修掉**（见 theme.mjs 的 repairSvg）：实测最常见
+             的越界就是差一点的颜色与字号（#f4f7fb 该用 #FFFFFF、22px 该用 20px），
+             换成最近的合法值不改变版面意图，却省掉**整页重问** —— 而一次重问就是
+             一次模型调用，几百秒。这是这一阶段最划算的一笔。
+             差得远的仍然回喂给模型自己改（改色会改掉意思）。 */
+          const fixed = repairSvg(parsed, contract)
+          if (fixed.repairs.length) {
+            parsed = fixed.svg
+            pageRepairs.push(...fixed.repairs)
+          }
+          /* ★ 图标引用的**写法**也就地修：上游要的是「库/名字」的完整标识，
+             模型常写成裸名（`data-icon="chart-bar"`）—— 那会被判
+             「data-icon must be a complete project-local library/name identifier」
+             整页打回。补前缀是纯元数据改动（画面一个像素不动），
+             却省掉一次几百秒的整页重问。 */
+          if (planIconLibrary) {
+            const q = qualifyIconRefs(parsed, planIconLibrary, root)
+            if (q.renamed.length) {
+              parsed = q.svg
+              pageRepairs.push(...q.renamed.map((r) => `图标引用补上库名：${r}`))
+            }
+          }
           verdict = validateSvg(parsed, size, pageImages)
           if (verdict.ok && project) {
             /* 图标先落池子再检查：上游的逐页检查器就会验 `data-icon` 能不能解析。 */
             await ensureIcons(usedIconRefs(parsed))
             /* 项目模式的逐页检查（partial structure rules）：检查器在同目录找
                到 spec_lock.md，于是「色板 / 字体 / 字号与锁对齐」这一层真的跑。 */
-            const file = project.writePage(i + 1, safeName(outline[i].title, `page-${i + 1}`), parsed)
+            const name = safeName(outline[i].title, `page-${i + 1}`)
+            const file = project.writePage(i + 1, name, parsed)
             pageFile = file
-            const qc = await project.checkPage(file)
-            if (!qc.ok) verdict = { ok: false, errors: qc.errors, warnings: qc.warnings }
-            else if (qc.warnings.length) verdict.warnings = [...verdict.warnings, ...qc.warnings]
+            let qc = await project.checkPage(file)
+            /* ★ 版面越界**就地修**（见 svg-bounds.mjs）：实测最常见的打回原因就是
+               「根模块声明的框装不下自己画的字」。上游自己给的修法是扩边界 ——
+               那是纯元数据改动（画面一个像素不动），比「让模型重排文字」省掉
+               一次整页重问（几百秒）。只有扩了还不行，才真的回喂给模型。 */
+            if (!qc.ok) {
+              const grown = repairOverflow(parsed, qc.errors)
+              if (grown && grown.applied.length) {
+                /* 扩完先过本地校验（根组重叠是本地判的，别把新的错带出去）。 */
+                const v2 = validateSvg(grown.svg, size, pageImages)
+                if (v2.ok) {
+                  parsed = grown.svg
+                  project.writePage(i + 1, name, parsed)
+                  const qc2 = await project.checkPage(file)
+                  if (qc2.ok) {
+                    pageRepairs.push(...grown.applied.map((a) => ({ kind: 'bounds', from: a.from, to: a.to })))
+                    qc = qc2
+                  } else {
+                    verdict = { ok: false, errors: qc2.errors, warnings: qc2.warnings }
+                  }
+                } else {
+                  verdict = { ok: false, errors: qc.errors, warnings: qc.warnings }
+                }
+              } else {
+                verdict = { ok: false, errors: qc.errors, warnings: qc.warnings }
+              }
+            }
+            if (verdict.ok && qc.warnings.length) verdict.warnings = [...verdict.warnings, ...qc.warnings]
           } else if (verdict.ok && quality && quality.available && pythonPath) {
             /* 权威判定：这一步给出的 message 就是编译器会说的话，原样回喂给模型。
                手写校验器测不到文本溢出、字面几何长度、组透明度这些。 */
-            const qc = await quality.check(parsed, pythonPath, canvasFormat)
-            if (!qc.ok) verdict = { ok: false, errors: qc.errors, warnings: qc.warnings }
-            else if (qc.warnings.length) verdict.warnings = [...verdict.warnings, ...qc.warnings]
+            let qc = await quality.check(parsed, pythonPath, canvasFormat)
+            /* ★ 版面越界**就地修**（见 svg-bounds.mjs）：没有上游工程时走的是这条
+               检查路径 —— 就地修也得在这儿做，不然同一类错在两条路上待遇不同。 */
+            if (!qc.ok) {
+              const grown = repairOverflow(parsed, qc.errors)
+              if (grown && grown.applied.length) {
+                const v2 = validateSvg(grown.svg, size, pageImages)
+                if (v2.ok) {
+                  const qc2 = await quality.check(grown.svg, pythonPath, canvasFormat)
+                  if (qc2.ok) {
+                    parsed = grown.svg
+                    pageRepairs.push(...grown.applied.map((a) => ({ kind: 'bounds', from: a.from, to: a.to })))
+                    qc = qc2
+                  } else {
+                    verdict = { ok: false, errors: qc2.errors, warnings: qc2.warnings }
+                  }
+                } else {
+                  verdict = { ok: false, errors: qc.errors, warnings: qc.warnings }
+                }
+              } else {
+                verdict = { ok: false, errors: qc.errors, warnings: qc.warnings }
+              }
+            }
+            if (verdict.ok && qc.warnings.length) verdict.warnings = [...verdict.warnings, ...qc.warnings]
           }
           if (verdict.ok) {
             /* 契约是「会被打回」的约束，不是建议：越界的颜色与字号也要回喂给模型改。
@@ -935,6 +1062,22 @@ export function createDesigner(deps) {
           else { verdict = { ok: true, errors: [], warnings: [...verdict.warnings, ...soft] }; svg = parsed || '' }
         }
       }
+      /* 这条路走完了：成了就收工，没成才轮到下一条（更慢但更稳）。 */
+      if (verdict.ok) break
+      /* ★ 只有「画出来了但不合规」才升级到慢路径。
+         **模型调不通**（超时 / 断连 / 拒答）时升级是白等：开着思考只会更慢，
+         而且熔断本来就要在这类失败上收手（不然就是把每一页都磨一遍）。
+         ★ 这里必须 break 出「模式循环」—— 只是不升级是不够的：
+         下一个模式照样会把这一页再调一遍（实测：每一页多 3 次调用，
+         熔断的界从 12 次被推到 24 次）。 */
+      if (verdict.reason === 'model-call') break
+      if (thinkMode === 'off') {
+        emit({ type: 'page-thinking-upgrade', index: i, title: outline[i].title || '' })
+        /* 换一条路之前把上一轮的状态清干净：软错重算、判定重来。 */
+        soft = []
+        verdict = { ok: false, errors: verdict.errors, warnings: [] }
+      }
+      }
 
       if (!verdict.ok) {
         /* 坏文件留在 svg_output/ 里会让 roster 与文件数对不上（上游终检判空洞），
@@ -956,6 +1099,30 @@ export function createDesigner(deps) {
          注入后要过一遍审计：载荷不完整就**放弃原生化**（保留模型画的），
          不能因为一个真表格把整页弄坏。 */
       let pageWarnings = verdict.warnings
+      /* 就地修正过的地方要说出来：版面被微调过（颜色/字号换成了最近的合法值），
+         这不是错误，但它确实是「模型原样之外」的一处改动，不该悄悄发生。 */
+      if (pageRepairs.length) {
+        const colors = pageRepairs.filter((r) => r.kind === 'color').length
+        const sizes = pageRepairs.filter((r) => r.kind === 'size').length
+        const props = pageRepairs.filter((r) => r.kind === 'property').length
+        const bounds = pageRepairs.filter((r) => r.kind === 'bounds').length
+        const detail = [
+          colors ? `颜色 ${colors} 处` : '',
+          sizes ? `字号 ${sizes} 处` : '',
+          props ? `未登记的字体属性 ${props} 处` : '',
+          bounds ? `模块边界 ${bounds} 处` : '',
+        ].filter(Boolean).join('、')
+        if (detail) {
+          pageWarnings = [...pageWarnings, `这一页有 ${detail} 已就地修正（颜色与字号换成最近的合法值，模块边界扩到装得下内容）`]
+        }
+        /* 没修上的越界单独说一句：它意味着这一页还是被打回重问过（用户会看到
+           「这一页重做了一次」），原因得写清楚。 */
+        const skips = pageRepairs.filter((r) => r.kind === 'bounds-skip')
+        if (skips.length) {
+          pageWarnings = [...pageWarnings,
+            `这一页有 ${skips.length} 处版面越界没能就地修正（${skips.map((s) => `${s.from}：${s.to}`).join('；')}），已回喂模型重排`]
+        }
+      }
       const nativeMade = []
       if (kind === 'table' || kind === 'chart') {
         const data = kind === 'table' ? outline[i].table : outline[i].chart
@@ -996,7 +1163,18 @@ export function createDesigner(deps) {
       if (project) {
         try { file = project.writePage(i + 1, pageName, svg) } catch { file = '' }
       }
-      emit({ type: 'page-ok', index: i, warnings: pageWarnings, ms: Date.now() - t0 })
+      /* ★ 这一页画完了 —— 把**这一页的 SVG** 一起推出去，界面当场就能把它渲染
+         到画布上（不用等整稿跑完才一次性铺过去）。
+         SVG 就是这一页真实的版面：上游画的就是它，导出器编译的也是它。
+         体积换实时：一页 300KB，9 页 2.7MB —— 本机流式传输，值。 */
+      emit({
+        type: 'page-ok',
+        index: i,
+        warnings: pageWarnings,
+        ms: Date.now() - t0,
+        svg,
+        title: outline[i].title || '',
+      })
       if (input.onPage) input.onPage({ index: i, ok: true, warnings: pageWarnings, ms: Date.now() - t0 })
       return {
         ok: true,
@@ -1188,6 +1366,8 @@ export function createDesigner(deps) {
               }
             }
           }
+          /* 文档属性要写在导出之前：上游只认项目根下的 metadata.json。 */
+          if (deckTitle) project.writeMeta({ title: deckTitle })
           const exported = await project.exportPptx({
             structure: 'flat',
             native: true,
@@ -1208,13 +1388,16 @@ export function createDesigner(deps) {
         emit({
           type: 'stage', stage: 'compile', pages: pages.length,
           reason: project ? 'upstream-gate-failed' : 'no-upstream-project',
+          /* 闸门为什么没过 —— 不然界面上只看到「编译失败」，用户无从下手。 */
+          detail: String((route.gateErrors || [])[0] || route.exportError || ''),
         })
         if (project) postWarnings.push(`上游导出闸门没过，本稿改走宿主编译器：${(route.gateErrors || [])[0] || route.exportError || '原因未知'}`)
         const compiled = await native.compile({
           svgs: pages,
           width: size.width,
           height: size.height,
-          title: input.title || input.topic || 'wizdeck-designed',
+          title: deckTitle || 'wizdeck-designed',
+          docTitle: deckTitle,
           notes: Object.fromEntries(pages.map((p, i) => [`${String(i + 1).padStart(2, '0')}_${p.name}`, p.notes])),
           /* ★ 真表格 / 真图表 / 真公式要开着 —— 这是「用原 ppt-master 生成原生 PPT」
              的实质。以前这里是 false，于是模型画的表格在 PowerPoint 里只是形状。 */
@@ -1223,6 +1406,9 @@ export function createDesigner(deps) {
           /* 兜底编译也要带图：图在项目的 images/ 里，SVG 里写 ../images/x.png，
              所以编译目录要摆成同样的形状（<dir>/images + <dir>/svgs）。 */
           images: imagePool.length ? await collectImageFiles(project, imagePool) : [],
+          /* 图标：上游的图标池子在项目目录里，兜底编译的 resource_root 是临时目录
+             —— 不搬过去，编译器会报「Project-local icon directory is missing」。 */
+          iconsDir: project && project.dir ? path.join(project.dir, 'icons') : '',
         })
         bytes = compiled.bytes
         compileMs = compiled.ms
@@ -1235,7 +1421,9 @@ export function createDesigner(deps) {
       if (!doc || !Array.isArray(doc.slides) || !doc.slides.length) {
         throw new AppError(502, 'native-readback-empty', 'SVG 已编译成 .pptx，但回读后没有可编辑页面')
       }
-      if (input.title && !String(doc.title || '').trim()) doc.title = input.title
+      /* 标题以生成时的规则为准，**覆盖**回读来的那一份：回读拿到的往往是
+         'Imported deck'（上游不猜标题，`dc:title` 为空时的兜底名）。 */
+      if (deckTitle) doc.title = deckTitle
 
       /* 产物核验：包里到底有几个真表格 / 真图表 / 真公式。编译器是 fail-closed 的，
          但「编译过了」不等于「原生对象落下来了」 —— 自己数一遍，数字回给用户。 */

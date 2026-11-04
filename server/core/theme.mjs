@@ -287,7 +287,9 @@ export function buildContract(input) {
 /* ── 页面清点与审计 ────────────────────────────────────────────────────── */
 
 const FILL_RE = /(?:fill|stroke|stop-color)\s*=\s*"([^"]+)"/gi
-const FONT_RE = /font-size\s*=\s*"(\d+(?:\.\d+)?)"/gi
+/* 属性写法可能带 px（font-size="22px"）—— 上游的 SVG 里很常见，
+   清点时必须一起认，否则带 px 的越界字号会漏检（审不出来 = 漏掉一次修正机会）。 */
+const FONT_RE = /font-size\s*=\s*"(\d+(?:\.\d+)?)(?:px)?"/gi
 const FONT_STYLE_RE = /font-size\s*:\s*(\d+(?:\.\d+)?)px/gi
 
 /** 一页 SVG 里实际用了哪些颜色与字号。 */
@@ -360,6 +362,111 @@ export function auditSvg(svg, contract, opts = {}) {
     out.offCount += s.count
   }
   return out
+}
+
+/**
+ * 就地修掉「差一点」的越界值。
+ *
+ * 为什么要有这一步：**越界要回喂给模型重问一遍**，而第 2 阶段每页一次模型调用
+ * 实测 100~300 秒 —— 一次重问就是几百秒。实测最常见的越界恰恰是**差一点点**的：
+ * 模型照着执行锁写也会写偏（#f4f7fb → 该用 #FFFFFF；22px → 该用 20px）。
+ * 这种值机械地换成最近的合法值，不改变版面意图，却省掉整页重问 ——
+ * 这是这一阶段最划算的一笔。
+ *
+ * 只修「近」的：差得远的（比如把强调色写成纯红）不是笔误，换色会改掉意思，
+ * 那种仍然回喂给模型自己改（见 design.mjs 的回喂分支）。
+ *
+ * 另外顺手删掉**上游没登记的 font-* / text-* 属性**（text-rendering 就是一列）：
+ * 上游的检查器报「native PPTX export would ignore it」—— 也就是说它在导出里
+ * 根本没作用，却会让整页被打回重问。删掉既不改变产物，也省掉那几百秒。
+ *
+ * @returns {{svg: string, repairs: Array<{kind:string, from:string|number, to?:string|number}>}}
+ */
+export function repairSvg(svg, contract, opts = {}) {
+  const colorTol = opts.colorTolerance === undefined ? 26 : opts.colorTolerance
+  const sizeTol = opts.sizeTolerance === undefined ? 0.16 : opts.sizeTolerance
+  const palette = (contract.colors || []).map(String).filter(Boolean)
+  const sizes = (contract.sizes || []).map(Number).filter(Number.isFinite)
+  const repairs = []
+  let out = String(svg || '')
+  if (!out) return { svg: out, repairs }
+
+  const onPalette = (hex) => palette.some((p) => p.toLowerCase() === hex.toLowerCase())
+  const nearestSize = (px) => {
+    let best = null, bestD = Infinity
+    for (const v of sizes) {
+      const d = Math.abs(v - px) / Math.max(v, px)
+      if (d < bestD) { bestD = d; best = v }
+    }
+    return { value: best, ratio: bestD }
+  }
+
+  /* 颜色：fill / stroke / stop-color 的属性值。 */
+  out = out.replace(/\b(fill|stroke|stop-color)\s*=\s*"([^"]*)"/gi, (full, attr, value) => {
+    const c = parseColor(value)
+    if (!c || c.a < 0.995) return full          /* none / 半透明遮罩不参与 */
+    const hex = toHex(c)
+    if (onPalette(hex)) return full
+    const n = nearestColor(hex, palette)
+    if (!n.value || n.distance > colorTol) return full
+    repairs.push({ kind: 'color', from: hex, to: n.value })
+    return `${attr}="${n.value}"`
+  })
+
+  /* 字号：属性与内联样式两种写法，属性上还可能带 px。
+     **只换数字部分**，原来的写法与单位原样保留：
+     font-size="22" → font-size="20"；font-size="22px" → font-size="20px"；
+     style 里 font-size:22px → font-size:20px。上游的检查器两种写法都认，
+     而改写法会动到模型原样产出的东西 —— 越少动越好。 */
+  const snapSize = (raw) => {
+    const num = parseFloat(raw)
+    if (!Number.isFinite(num)) return null
+    const px = Math.round(num)
+    if (px === num && sizes.includes(px)) return null
+    const n = nearestSize(px)
+    if (!n.value || n.ratio > sizeTol) return null
+    return { px, value: n.value }
+  }
+  out = out.replace(/(font-size\s*=\s*")(\d+(?:\.\d+)?)(px)?(")/gi, (full, head, raw, unit, tail) => {
+    const s = snapSize(raw)
+    if (!s) return full
+    repairs.push({ kind: 'size', from: s.px, to: s.value })
+    return `${head}${s.value}${unit || ''}${tail}`
+  })
+  out = out.replace(/(font-size\s*:\s*)(\d+(?:\.\d+)?)(px)/gi, (full, head, raw, unit) => {
+    const s = snapSize(raw)
+    if (!s) return full
+    repairs.push({ kind: 'size', from: s.px, to: s.value })
+    return `${head}${s.value}${unit}`
+  })
+
+  /* 上游登记过的字体/文字属性只有这几个；其余 font-* / text-* 一律删掉。 */
+  const REGISTERED = new Set([
+    'font-weight', 'font-style', 'font-family', 'font-size',
+    'text-anchor', 'letter-spacing', 'text-decoration', 'baseline-shift',
+  ])
+  const stripUnregistered = (decls, sep) => decls
+    .filter((decl) => {
+      const name = decl.split(':')[0].trim().toLowerCase()
+      if (REGISTERED.has(name)) return true
+      if (!/^(font-|text-)/.test(name)) return true
+      repairs.push({ kind: 'property', from: name })
+      return false
+    })
+    .join(sep)
+  out = out.replace(/\s(text-[a-z-]+|font-[a-z-]+)\s*=\s*"[^"]*"/gi, (full, prop) => {
+    const name = String(prop).toLowerCase()
+    if (REGISTERED.has(name)) return full
+    if (!/^(font-|text-)/.test(name)) return full
+    repairs.push({ kind: 'property', from: name })
+    return ''
+  })
+  out = out.replace(/\sstyle\s*=\s*"([^"]*)"/gi, (full, decls) => {
+    const kept = stripUnregistered(String(decls).split(';'), ';')
+    return ` style="${kept}"`
+  })
+
+  return { svg: out, repairs }
 }
 
 /** 把契约写成给模型看的几行字。 */

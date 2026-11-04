@@ -190,6 +190,14 @@ try {
     check('产物里有真文本框（a:t）', body.includes('<a:t>'))
     check('下载的就是生成时那份原件（响应头标明 ppt-master）', dl.headers.get('x-wizdeck-native') === 'ppt-master',
       String(dl.headers.get('x-wizdeck-native')))
+    /* 标题要一路到底：画布用主题，包里的文档属性也得是它。上游只在项目根给了
+       metadata.json 时才写 dc:title（builder.py 明说「不猜标题，宁可空着」），
+       空着的话回读就兜底成 'Imported deck' —— 那正是这处要钉死的东西。 */
+    check('画布标题用的是主题，不是回读来的通用名',
+      (designed.doc || {}).title === '季度回顾', JSON.stringify((designed.doc || {}).title))
+    const coreXml = Buffer.from(parts.get('docProps/core.xml') || '').toString('utf8')
+    check('上游导出的 .pptx 里 dc:title 就是这个标题', /<dc:title>季度回顾<\/dc:title>/.test(coreXml),
+      coreXml.slice(0, 240))
     fs.mkdirSync(path.join(ROOT, 'tmp'), { recursive: true })
     fs.writeFileSync(path.join(ROOT, 'tmp', 'design-route.pptx'), bytes)
 

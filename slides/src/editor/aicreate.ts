@@ -76,6 +76,22 @@ export interface AiPanelApi {
   deckStats?(): DeckStats
   /** 成稿已经落进画布 —— 宿主可以据此做些收尾（比如刷新缩略图） */
   onGenerated?(): void
+  /**
+   * 第 2 阶段 · **逐页实时预览**：模型画完一页，这一页当场铺到画布上。
+   *
+   * @param index 这一页是第几页（0 起）
+   * @param svg 这一页画完的 SVG（就是这一页真实的版面）
+   * @param title 这一页的标题
+   * @param total 整份稿子有几页（给还没画完的页留占位用）
+   */
+  previewPage?(index: number, svg: string, title: string, total: number): void
+  /**
+   * 这一轮生成没成 —— 宿主把画布还原回去。
+   *
+   * 为什么要单独说一声：逐页预览是把中间态铺在画布上的，生成失败时那些中间态
+   * 必须撤掉，否则用户会对着半成品发呆。
+   */
+  previewFailed?(): void
 }
 
 export interface AiPanelHandle {
@@ -100,9 +116,16 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
   const el = document.createElement('div')
   el.className = 'wd-gen'
 
-  let step: 'input' | 'outline' | 'done' = 'input'
+  let step: 'input' | 'planning' | 'outline' | 'done' = 'input'
   /** 大纲被改过没有：改过之后「重新生成大纲」会丢东西，得先问一句 */
   let outlineDirty = false
+  /**
+   * 规划阶段**流式**写出来的页：写完一页加一页。
+   *
+   * 它是「模型正在写」的中间态，与最终那份可编辑的大纲分开存 —— 两者混在
+   * 一处，用户会以为在流式页卡上改的东西被弄丢了。
+   */
+  let livePages: OutlinePage[] = []
   /** 粘贴进来的材料（与上传的材料并存：两种来源可以同时用） */
   let pasted = ''
   /** 上传的材料（最多一份：多份材料要先合成一份，那是一次总结的事） */
@@ -149,7 +172,8 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
     if (step === 'input') {
       el.innerHTML = renderInput()
       wireInput()
-    } else if (step === 'outline') {
+    } else if (step === 'planning' || step === 'outline') {
+      /* 同一套卡片：规划进行中与写完了是**同一个界面**，只是前者空、后者满。 */
       el.innerHTML = renderOutline()
       wireOutline()
     } else {
@@ -409,26 +433,44 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
     if (busy) return
     busy = true
     error = ''
-    const go = el.querySelector<HTMLButtonElement>('.wd-gen-go')
-    const prog = el.querySelector<HTMLElement>('.wd-outline-progress')
-    const regen = el.querySelector<HTMLButtonElement>('.wd-gen-back')
-    const label = go ? go.textContent : ''
+    livePages = []
+    /* 面板会被重画（流式出来的大纲要当场显示），所以**每次都重新查元素** ——
+       拿着旧引用改状态，写到已经脱开的节点上，界面上什么都不会变。 */
+    const qGo = () => el.querySelector<HTMLButtonElement>('.wd-gen-go')
+    const qProg = () => el.querySelector<HTMLElement>('.wd-outline-progress')
+    const qRegen = () => el.querySelector<HTMLButtonElement>('.wd-gen-back')
+    const label = qGo() ? qGo()!.textContent! : ''
+    /* 一进入规划就把这一屏换成「最终那套卡片」的空架子（页列表还没有行）。
+       以前是等第一页到了才换屏，于是「填材料那一屏 → 只读页卡 → 可编辑卡片」
+       换三次；现在只有一次：空架子在场，页面往里长，写完只是填值与解禁。 */
+    if (step !== 'planning' && step !== 'outline') {
+      step = 'planning'
+      render()
+    } else if (step === 'outline') {
+      /* 从「重新生成大纲」进来：同一套界面，退回规划态（禁用、清空行）。 */
+      step = 'planning'
+      render()
+    }
     /* 进度写在哪儿：第一步有「生成大纲」这个按钮可以当状态位；从大纲里点
        「重新生成大纲」时那个按钮不在场，就写到页面上方那行专用进度条里 ——
        两种入口都得让人看得见模型还在动。 */
     const setStatus = (text: string) => {
+      const go = qGo()
+      const prog = qProg()
       if (go && go.isConnected) go.textContent = text
       if (prog && prog.isConnected) prog.textContent = text
     }
-    if (go) {
-      go.disabled = true
-      go.textContent = t('正在总结材料…')
+    /* 把入口都锁上：流式过程中用户不该能再点一次「生成大纲」。 */
+    const lockUi = () => {
+      const go = qGo()
+      if (go) { go.disabled = true; if (!go.textContent) go.textContent = t('正在总结材料…') }
+      const regen = qRegen()
+      if (regen) regen.disabled = true
+      const prog = qProg()
+      if (prog) prog.hidden = false
     }
-    if (prog) {
-      prog.hidden = false
-      prog.textContent = t('正在总结材料…')
-    }
-    if (regen) regen.disabled = true
+    lockUi()
+    setStatus(t('正在总结材料…'))
     /* 这一步可能要好几分钟：规划要出一整份计划，推理模型还得先「想」一会儿。
        界面上给一个秒数 + 「已收到多少字」—— 别让人对着一个不动的按钮猜它是不是死了。
        （服务端这一阶段的预算因此单独放宽到 10 分钟，见 config.ai.outlineTimeoutMs；
@@ -436,8 +478,7 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
     const startedAt = Date.now()
     let lastChars = 0
     let lastThinking = 0
-    const clock = (sec: number) => {
-      if (!go && !prog) return
+    const clockText = (sec: number) => {
       const mm = String(Math.floor(sec / 60))
       const ss = String(sec % 60).padStart(2, '0')
       /* 说三种状态，别让用户对着一句话猜：模型在「想」（推理模型先想再写）、
@@ -445,7 +486,11 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
       const got = lastChars > 0
         ? ` · ${t('已收到')} ${lastChars} ${t('字')}`
         : (lastThinking > 0 ? ` · ${t('模型在思考')}（${lastThinking} ${t('字')}）` : '')
-      setStatus(`${t('正在总结材料…')} ${mm}:${ss}${got}`)
+      return `${t('正在总结材料…')} ${mm}:${ss}${got}`
+    }
+    const clock = (sec: number) => {
+      if (!qGo() && !qProg()) return
+      setStatus(clockText(sec))
     }
     const tick = window.setInterval(() => {
       clock(Math.round((Date.now() - startedAt) / 1000))
@@ -461,9 +506,9 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
         /* 品牌身份（颜色/字体/语气/图标）与素材选项（配图 / 旁白）。 */
         brand, images, narration: { enabled: narration },
       }, (ev) => {
-        /* progress 事件带「已收到多少字」和「想了多少字」：规划是流式写出来的，
-           字数在涨就说明模型还在干活，不是在那儿卡住。 */
         if (ev.type === 'progress') {
+          /* progress 事件带「已收到多少字」和「想了多少字」：规划是流式写出来的，
+             字数在涨就说明模型还在干活，不是在那儿卡住。 */
           const chars = Number(ev.chars) || 0
           const thinking = Number(ev.reasoningChars) || 0
           if (chars !== lastChars || thinking !== lastThinking) {
@@ -471,22 +516,57 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
             lastThinking = thinking
             clock(Math.round((Date.now() - startedAt) / 1000))
           }
+        } else if (ev.type === 'outline-page') {
+          /* ★ 一页写完了 —— 只往列表里添一行，不重画整屏。 */
+          const page = ev.page as OutlinePage | undefined
+          if (page && typeof page === 'object') {
+            livePages = livePages.concat([page])
+            appendLiveRow(page)
+            setStatus(clockText(Math.round((Date.now() - startedAt) / 1000)))
+          }
+        } else if (ev.type === 'outline-restart') {
+          /* 上游把这一轮推倒了重来（重发 / 校验不过后的第二轮）：
+             之前显示的那几页作废，但界面不重建。 */
+          livePages = []
+          if (step === 'planning') {
+            resetLiveRows()
+            setStatus(clockText(Math.round((Date.now() - startedAt) / 1000)))
+          }
         }
       })
       outlineDirty = false
-      step = 'outline'
-      render()
+      /* 权威的那份（校验过、带完整字段）接管流式出来的那几页：同一个界面上
+         填值、解禁，不重建整屏。 */
+      livePages = []
+      finishOutline()
     } catch (e) {
       error = (e as Error).message
-      if (go) {
-        go.disabled = false
-        go.textContent = label || t('生成大纲')
+      /* 一页都没来：用户要改的是材料与主题，不是对着一屏空架子重试 —— 回表单。
+         （以前不用处理这件事：那会儿界面要等第一页到了才换屏，失败时人本来
+         就在表单上。现在点下去就换屏了，这条路必须显式留出来。） */
+      if (!livePages.length && step === 'planning') {
+        step = 'input'
+        render()
+        const back2Go = qGo()
+        if (back2Go) {
+          back2Go.disabled = false
+          back2Go.textContent = label || t('生成大纲')
+        }
+        const errBox = el.querySelector<HTMLElement>('.ed-generr')
+        if (errBox) errBox.textContent = error
+      } else {
+        /* 已经流出来几页：留着当线索（它们说明模型确实写到了第几页），界面
+           不重画，但要把「改材料」露出来 —— 否则人困在这一屏里回不去。 */
+        const reedit = el.querySelector<HTMLButtonElement>('.wd-gen-reedit')
+        if (reedit) reedit.hidden = false
+        const regen = qRegen()
+        if (regen) regen.disabled = false
+        /* 进度条留着失败原因，别把它抹掉 —— 用户得知道刚才发生了什么。 */
+        const prog = qProg()
+        if (prog && prog.isConnected) prog.textContent = error
+        const err = el.querySelector<HTMLElement>('.ed-generr')
+        if (err) err.textContent = error
       }
-      if (regen) regen.disabled = false
-      /* 进度条留着失败原因，别把它抹掉 —— 用户得知道刚才发生了什么。 */
-      if (prog && prog.isConnected) prog.textContent = error
-      const err = el.querySelector<HTMLElement>('.ed-generr')
-      if (err) err.textContent = error
     } finally {
       window.clearInterval(tick)
       busy = false
@@ -536,10 +616,13 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
 
   /** 配图方式：默认关（取图要外部服务、耗时，也会产生费用）。 */
   function imageOptions(): string {
-    const backend = (status.assets && status.assets.imageBackend) || ''
-    const ai = backend
-      ? t('AI 配图（需配置图像服务 key）')
-      : t('AI 配图（未配置图像服务 key，会自动跳过）')
+    /* 能力以 /health 的 assets.images 为唯一口径：它同时认网页配置与环境变量，
+       没就绪时那句 reason 就是「为什么这一稿不会有图」。 */
+    const cap = status.assets && status.assets.images
+    const ready = !!cap && cap.ready
+    const ai = ready
+      ? t('AI 配图（{label}）', { label: `${cap!.label || cap!.backend}${cap!.model ? ` · ${cap!.model}` : ''}` })
+      : t('AI 配图（{why}）', { why: (cap && cap.reason) || '未配置图像服务' })
     const opts: Array<[string, string]> = [
       ['off', t('不配图')],
       ['ai', ai],
@@ -594,22 +677,129 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
       `<span class="wd-gen-hint">${escapeHtml(t('服务端没有可用的 Python 编译器（ppt-master），暂时走确定性排版：没有原生表格 / 图表，也用不了风格。装上 python-pptx 后重启即自动改走主线。'))}</span>`
   }
 
-  function renderOutline(): string {
+  /**
+   * 流式写完一页 —— 只往列表里**添一行**，不重画整屏。
+   *
+   * 以前每来一页就把整段面板 innerHTML 重建一次：十页就是十次重建，用户滚到
+   * 哪儿都被抹回顶部，界面也一直闪。现在卡片与按钮从第一页之前就在场（空的、
+   * 禁用的），所以这里只补内容与计数。
+   */
+  function appendLiveRow(page: OutlinePage): void {
+    const list = el.querySelector<HTMLElement>('.wd-outline-list')
+    if (!list || result) { render(); return }
+    /* 第一页到了，「正在动笔…」那句话就该让位。 */
+    list.querySelector('.wd-planning-wait')?.remove()
+    list.insertAdjacentHTML('beforeend', outlineRow(page, livePages.length - 1, true))
+    const count = `${livePages.length} ${t('页')}`
+    const pill = el.querySelector<HTMLElement>('.wd-outline-pill')
+    if (pill) pill.textContent = count
+    const meta = el.querySelector<HTMLElement>('.wd-outline-meta')
+    if (meta) meta.textContent = count
+  }
+
+  /** 上游把这一轮推倒重来：已经画出来的行作废，但界面不重建。 */
+  function resetLiveRows(): void {
+    const list = el.querySelector<HTMLElement>('.wd-outline-list')
+    if (!list || result) { render(); return }
+    list.innerHTML = ''
+    const count = `0 ${t('页')}`
+    const pill = el.querySelector<HTMLElement>('.wd-outline-pill')
+    if (pill) pill.textContent = count
+    const meta = el.querySelector<HTMLElement>('.wd-outline-meta')
+    if (meta) meta.textContent = count
+  }
+
+  /**
+   * 规划写完：在**同一个界面**上填值、解禁，不重建整屏。
+   *
+   * 只有页列表被换成可编辑的那版 —— 行上的监听绑在元素身上，换掉旧节点就等于
+   * 换掉旧监听，不会重复绑定；上面的卡片与下面的按钮本来就一直在场。
+   */
+  function finishOutline(): void {
     const r = result!
-    const rows = r.outline.map((page, i) => outlineRow(page, i)).join('')
+    const root = el.querySelector<HTMLElement>('.wd-outline')
+    step = 'outline'
+    if (!root) { render(); return }
+    root.classList.remove('is-planning')
+    const put = (sel: string, text: string) => {
+      const n = root.querySelector<HTMLElement>(sel)
+      if (n) n.textContent = text
+    }
+    put('.wd-outline-title', r.title || topic || t('PPT 大纲'))
+    const count = `${r.outline.length} ${t('页')}${r.model ? ` · ${r.model}` : ''}`
+    put('.wd-outline-meta', count)
+    put('.wd-outline-pill', `${r.outline.length} ${t('页')}`)
+    put('.wd-outline-lede', t('大纲可以继续修改，或完成生成 PPT，或确认后在右侧进入编辑器。'))
+    const show = (sel: string, on: boolean) => {
+      const n = root.querySelector<HTMLElement>(sel)
+      if (n) n.hidden = !on
+    }
+    show('.wd-gen-reedit', typeof api.configureAi !== 'undefined')
+    show('.wd-outline-add', true)
+    show('.wd-gen-build', true)
+    const build = root.querySelector<HTMLButtonElement>('.wd-gen-build')
+    if (build) build.disabled = !canNative()
+
+    const summary = root.querySelector<HTMLTextAreaElement>('.gen-summary')
+    if (summary) {
+      summary.disabled = false
+      summary.value = r.summary
+      const counter = root.querySelector<HTMLElement>('[data-count="summary"]')
+      if (counter) counter.textContent = `${summary.value.length} / ${SUMMARY_MAX}`
+    }
+    const keyCard = root.querySelector<HTMLElement>('.wd-outline-key')
+    if (keyCard) {
+      const ul = keyCard.querySelector<HTMLElement>('.wd-card-list')
+      if (ul) ul.innerHTML = r.keyPoints.map((k) => `<li>${escapeHtml(k)}</li>`).join('')
+      keyCard.hidden = !r.keyPoints.length
+    }
+    const planCard = root.querySelector<HTMLElement>('.wd-outline-plan')
+    if (planCard) {
+      planCard.innerHTML = planCardBody(r)
+      planCard.hidden = false
+    }
+    const warnBox = root.querySelector<HTMLElement>('.wd-outline-warn')
     const warns = [...r.warnings].filter(Boolean)
+    if (warnBox) {
+      warnBox.innerHTML = warns.length
+        ? `<summary>${escapeHtml(t('{n} 条说明', { n: String(warns.length) }))}</summary>` +
+          `<ul>${warns.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul>`
+        : ''
+      warnBox.hidden = !warns.length
+    }
+    const prog = root.querySelector<HTMLElement>('.wd-outline-progress')
+    if (prog) { prog.hidden = true; prog.textContent = '' }
+    const err = root.querySelector<HTMLElement>('.ed-generr')
+    if (err) err.textContent = error
+
+    /* 行换成可编辑的那版（值来自权威的那份，不是流式时的预览）。 */
+    const list = root.querySelector<HTMLElement>('.wd-outline-list')
+    if (list) list.innerHTML = r.outline.map((page, i) => outlineRow(page, i, false)).join('')
+    bindRows()
+  }
+
+  function renderOutline(): string {
+    /* 同一套卡片，边写边填：规划进行中 result 还是空的，页面来自流式的那几页。
+       卡片与按钮**从第一页之前就在场**（空的、禁用的、hidden 的），写完只是填值
+       与解禁 —— 不重建整屏，用户滚到哪儿就还在哪儿。 */
+    const live = !result
+    const pages = result ? result.outline : livePages
+    const rows = pages.map((page, i) => outlineRow(page, i, live)).join('')
+    const warns = result ? [...result.warnings].filter(Boolean) : []
+    const lock = live ? ' disabled' : ''
     return (
-      `<div class="wd-outline">` +
+      `<div class="wd-outline${live ? ' is-planning' : ''}">` +
         `<div class="wd-outline-head">` +
-          `<div class="wd-outline-title">${escapeHtml(r.title || topic || t('PPT 大纲'))}</div>` +
+          `<div class="wd-outline-title">${escapeHtml(result?.title || topic || t('PPT 大纲'))}</div>` +
           `<div class="wd-outline-headright">` +
-            `<div class="wd-outline-meta">${r.outline.length} ${t('页')}${r.model ? ` · ${escapeHtml(r.model)}` : ''}</div>` +
+            `<div class="wd-outline-meta">${pages.length} ${t('页')}${result?.model ? ` · ${escapeHtml(result.model)}` : ''}</div>` +
             /* 回材料那一步的入口：底栏的两个动作都在大纲这一段里（「重新生成」
-               与「生成 PPT」），没有第三个位置留给「改材料」—— 它得在这儿。 */
-            `<button type="button" class="wd-gen-reedit">${t('改材料')}</button>` +
+               与「生成 PPT」），没有第三个位置留给「改材料」—— 它得在这儿。
+               规划还没写完时它没有意义（材料正在被读），所以先 hidden。 */
+            `<button type="button" class="wd-gen-reedit"${live ? ' hidden' : ''}>${t('改材料')}</button>` +
           `</div>` +
         `</div>` +
-        `<p class="wd-gen-hint wd-outline-lede">${t('大纲可以继续修改，或完成生成 PPT，或确认后在右侧进入编辑器。')}</p>` +
+        `<p class="wd-gen-hint wd-outline-lede">${live ? t('模型正在逐页写大纲，写完一页就显示一页。') : t('大纲可以继续修改，或完成生成 PPT，或确认后在右侧进入编辑器。')}</p>` +
 
         /* 页面摘要：模型对整份稿子的理解。这是**唯一一处**能整体改写的地方 ——
            改它等于给第 2 阶段换一副眼镜，页卡的标题与要点会跟着重写。 */
@@ -617,34 +807,33 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
           `<div class="wd-card-head">` +
             `<span class="wd-card-icon">${ICON_CARD_NOTE}</span>` +
             `<b class="wd-card-title">${t('页面摘要')}</b>` +
-            `<span class="wd-card-count" data-count="summary">${(r.summary || '').length} / ${SUMMARY_MAX}</span>` +
+            `<span class="wd-card-count" data-count="summary">${(result?.summary || '').length} / ${SUMMARY_MAX}</span>` +
           `</div>` +
-          `<textarea class="gen-summary" rows="3" maxlength="${SUMMARY_MAX}" placeholder="${escapeAttr(t('这份稿子要讲什么（一句话到一段话）'))}"></textarea>` +
+          `<textarea class="gen-summary" rows="6" maxlength="${SUMMARY_MAX}"${lock} placeholder="${escapeAttr(t('这份稿子要讲什么（一句话到一段话）'))}"></textarea>` +
         `</section>` +
 
         /* 关键结论：浅蓝底 —— 它是「这份稿子要让人记住什么」，跟下面的结构不是
-           一回事，所以单独一张卡，不混在页面列表里。 */
-        (r.keyPoints.length
-          ? `<section class="wd-card wd-card-key wd-outline-key">` +
-              `<div class="wd-card-head">` +
-                `<span class="wd-card-icon">${ICON_CARD_CHECK}</span>` +
-                `<b class="wd-card-title">${t('关键结论')}</b>` +
-              `</div>` +
-              `<ul class="wd-card-list">${r.keyPoints.map((k) => `<li>${escapeHtml(k)}</li>`).join('')}</ul>` +
-            `</section>`
-          : '') +
+           一回事，所以单独一张卡，不混在页面列表里。规划中先占位（hidden），
+           写完由 finishOutline 填进来。 */
+        `<section class="wd-card wd-card-key wd-outline-key"${(result && result.keyPoints.length) ? '' : ' hidden'}>` +
+          `<div class="wd-card-head">` +
+            `<span class="wd-card-icon">${ICON_CARD_CHECK}</span>` +
+            `<b class="wd-card-title">${t('关键结论')}</b>` +
+          `</div>` +
+          `<ul class="wd-card-list">${result ? result.keyPoints.map((k) => `<li>${escapeHtml(k)}</li>`).join('') : ''}</ul>` +
+        `</section>` +
 
-        planCardHtml(r) +
-        (warns.length ? `<details class="wd-outline-warn"><summary>${t('{n} 条说明', { n: String(warns.length) })}</summary><ul>${warns.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul></details>` : '') +
+        planCardHtml(result) +
+        `<details class="wd-outline-warn"${warns.length ? '' : ' hidden'}>${warns.length ? `<summary>${t('{n} 条说明', { n: String(warns.length) })}</summary><ul>${warns.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul>` : ''}</details>` +
 
         /* 页面结构：标题 + 页数 + 「＋ 添加页面」。页数跟着实际张数走 ——
            用户加了一页，pill 就得立刻变，不然它会骗人。 */
         `<div class="wd-outline-structhead">` +
           `<b class="wd-outline-structtitle">${t('页面结构')}</b>` +
-          `<span class="wd-outline-pill">${r.outline.length} ${t('页')}</span>` +
-          `<button type="button" class="wd-outline-add">${t('＋ 添加页面')}</button>` +
+          `<span class="wd-outline-pill">${pages.length} ${t('页')}</span>` +
+          `<button type="button" class="wd-outline-add"${live ? ' hidden' : ''}>${t('＋ 添加页面')}</button>` +
         `</div>` +
-        `<div class="wd-outline-list">${rows}</div>` +
+        `<div class="wd-outline-list">${rows || (live ? `<div class="wd-planning-wait">${escapeHtml(t('正在动笔…'))}</div>` : '')}</div>` +
 
         `<div class="ed-generr"></div>` +
         `<div class="wd-outline-progress" hidden></div>` +
@@ -652,10 +841,11 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
         `<div class="wd-gen-log" hidden></div>` +
 
         /* 底栏：一直贴在栏底。这一段只有一个动作要做（生成 PPT），另一个是
-           回退（重新生成）。所以它们常驻 —— 用户不用往下翻去找按钮。 */
+           回退（重新生成）。所以它们常驻 —— 用户不用往下翻去找按钮。
+           「重新生成大纲」在规划中也常驻：这一轮失败了，用户得能再试一次。 */
         `<div class="wd-outline-foot">` +
           `<button type="button" class="wd-gen-back">${t('重新生成大纲')}</button>` +
-          `<button type="button" class="wd-gen-build ed-primary"${canNative() ? '' : ' disabled'}>${t('确认大纲并生成 PPT')}</button>` +
+          `<button type="button" class="wd-gen-build ed-primary"${live ? ' hidden' : ''}${canNative() ? '' : ' disabled'}>${t('确认大纲并生成 PPT')}</button>` +
         `</div>` +
       `</div>`
     )
@@ -667,18 +857,24 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
    * 为什么做成可折叠的卡：它是**模型的解释**，不是要改的东西。默认展开（它
    * 值得看），但能折起来 —— 页面多的时候它会把页面结构挤到屏幕外面。
    */
-  function planCardHtml(r: OutlineResult): string {
+  function planCardHtml(r: OutlineResult | null): string {
+    /* 规划中先占一张空卡（hidden）：位置从一开始就在，写完只往里填 —— 卡片
+       不会在结束那一下突然插进列表中间，把下面的内容顶得一跳。 */
+    if (!r) return `<details class="wd-card wd-card-plan wd-outline-plan" open hidden></details>`
+    return `<details class="wd-card wd-card-plan wd-outline-plan" open>${planCardBody(r)}</details>`
+  }
+
+  /** 规划建议卡的内容（标题行 + 正文行）；占位卡由 finishOutline 填这一段。 */
+  function planCardBody(r: OutlineResult): string {
     const m = r.planMeta
-    if (!m) return ''
     const bits: string[] = []
-    if (m.mode) bits.push(`${t('叙事模式')}：${escapeHtml(STYLE_MODE_LABEL[m.mode] || m.mode)}`)
-    if (m.readingMode) bits.push(`${t('阅读模式')}：${escapeHtml(m.readingMode)}`)
-    if (m.style) bits.push(`${t('风格')}：${escapeHtml(styleLabel(m.style))}`)
-    const comm = m.communication || {}
+    if (m?.mode) bits.push(`${t('叙事模式')}：${escapeHtml(STYLE_MODE_LABEL[m.mode] || m.mode)}`)
+    if (m?.readingMode) bits.push(`${t('阅读模式')}：${escapeHtml(m.readingMode)}`)
+    if (m?.style) bits.push(`${t('风格')}：${escapeHtml(styleLabel(m.style))}`)
+    const comm = (m && m.communication) || {}
     /* 徽标写清楚是谁写的：这是模型的解释，不是用户自己的话。 */
     const badge = r.model ? `<span class="wd-card-badge">${escapeHtml(t('由 {model} 生成', { model: r.model }))}</span>` : ''
     return (
-      `<details class="wd-card wd-card-plan wd-outline-plan" open>` +
         `<summary class="wd-card-head">` +
           `<span class="wd-card-icon">${ICON_CARD_PLAN}</span>` +
           `<b class="wd-card-title">${t('AI 规划建议')}</b>` +
@@ -692,13 +888,20 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
           (!bits.length && !comm.core_message && !comm.audience
             ? `<div class="wd-card-line">${escapeHtml(t('这份稿子没有额外的规划说明。'))}</div>`
             : '') +
-        `</div>` +
-      `</details>`
+        `</div>`
     )
   }
 
-  function outlineRow(page: OutlinePage, i: number): string {
+  /**
+   * 一页行卡。`live` 是「模型刚写完这一页」的那版：**同一套控件、同样的内容**，
+   * 只是禁用着 —— 权威版本到了再解禁。做成两套只读/可编辑版式，结束那一下
+   * 就会整屏换脸，用户会以为界面重画了一次。
+   */
+  function outlineRow(page: OutlinePage, i: number, live = false): string {
     const kinds = OUTLINE_KINDS.map((k) => `<option value="${k}"${k === page.kind ? ' selected' : ''}>${escapeHtml(kindLabel(k))}</option>`).join('')
+    const lock = live ? ' disabled' : ''
+    const pointsText = (page.points || []).join('\n')
+    const noteText = page.note ? escapeAttr(page.note) : ''
     /* 数据页给一行提示：数据在哪儿、生成时会变成什么。 */
     const dataHint = page.kind === 'table' && page.table
       ? `<div class="wd-outline-data">${escapeHtml(t('表格数据'))}：${page.table.columns.length} ${escapeHtml(t('列'))} × ${page.table.rows.length} ${escapeHtml(t('行'))} · ${escapeHtml(t('生成时换成真表格（可编辑、可改数）'))}</div>`
@@ -713,14 +916,14 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
       : ''
     const tip = KIND_TIP[page.kind] || t('这一页写清楚一件事就好。')
     return (
-      `<div class="wd-outline-row" data-i="${i}">` +
+      `<div class="wd-outline-row${live ? ' is-live' : ''}" data-i="${i}">` +
         /* 页型线稿：这一步还没有页面（页面是第 2 阶段才画出来的），所以这里
            给的是这一页**打算长成什么样**的骨架，不假装有一张渲染图。 */
         `<div class="wd-outline-thumb" title="${escapeAttr(t('页面类型'))}">${kindIcon(page.kind)}</div>` +
         `<div class="wd-outline-main">` +
           `<div class="wd-outline-rowhead">` +
             `<span class="wd-outline-no">${i + 1}</span>` +
-            `<input class="ol-title" type="text" value="${escapeAttr(page.title)}" placeholder="${escapeAttr(t('这一页的标题'))}">` +
+            `<input class="ol-title" type="text" value="${escapeAttr(page.title)}" placeholder="${escapeAttr(t('这一页的标题'))}"${lock}>` +
           `</div>` +
           /* 页型与三个动作放同一行：标题那一行只留「序号 + 标题」，宽度全给
              标题 —— 挤在一起时标题只剩 100px 出头，中文标题根本看不全。
@@ -728,16 +931,17 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
           `<div class="wd-outline-rowmeta">` +
             `<label class="ol-kindwrap" title="${escapeAttr(t('页面类型'))}">` +
               `<span class="ol-kindicon">${kindIcon(page.kind)}</span>` +
-              `<select class="ol-kind">${kinds}</select>` +
+              `<select class="ol-kind"${lock}>${kinds}</select>` +
+              `<span class="ol-caret" aria-hidden="true">${ICON_CARET}</span>` +
             `</label>` +
             `<span class="wd-outline-rowbtns">` +
-              `<button type="button" class="ol-up" title="${escapeAttr(t('上移'))}">${ICON_UP}</button>` +
-              `<button type="button" class="ol-down" title="${escapeAttr(t('下移'))}">${ICON_DOWN}</button>` +
-              `<button type="button" class="ol-del" title="${escapeAttr(t('删除这一页'))}">${ICON_TRASH}</button>` +
+              `<button type="button" class="ol-up" title="${escapeAttr(t('上移'))}"${lock}>${ICON_UP}</button>` +
+              `<button type="button" class="ol-down" title="${escapeAttr(t('下移'))}"${lock}>${ICON_DOWN}</button>` +
+              `<button type="button" class="ol-del" title="${escapeAttr(t('删除这一页'))}"${lock}>${ICON_TRASH}</button>` +
             `</span>` +
           `</div>` +
-          `<textarea class="ol-note" rows="2" placeholder="${escapeAttr(t('演讲备注（可选）'))}"></textarea>` +
-          `<textarea class="ol-points" rows="3" placeholder="${escapeAttr(t('页面内容：每行一条要点'))}"></textarea>` +
+          `<textarea class="ol-note" rows="2" placeholder="${escapeAttr(t('演讲备注（可选）'))}"${lock}>${noteText}</textarea>` +
+          `<textarea class="ol-points" rows="3" placeholder="${escapeAttr(t('页面内容：每行一条要点'))}"${lock}>${escapeHtml(pointsText)}</textarea>` +
           `<div class="wd-outline-tip">${ICON_TIP}<span>${escapeHtml(tip)}</span></div>` +
           dataHint +
           planHint +
@@ -758,7 +962,9 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
    */
   function readOutlineFromDom(): OutlinePage[] {
     const out: OutlinePage[] = []
-    el.querySelectorAll<HTMLElement>('.wd-outline-row').forEach((row) => {
+    /* ★ 只取**可编辑**的行：流式出来的那几页（.is-live）只是「模型正在写」的只读
+       预览，里面没有 .ol-kind / .ol-points，取它们会直接抛错。 */
+    el.querySelectorAll<HTMLElement>('.wd-outline-row:not(.is-live)').forEach((row) => {
       const kind = row.querySelector<HTMLSelectElement>('.ol-kind')!.value
       const title = row.querySelector<HTMLInputElement>('.ol-title')!.value.trim()
       const points = row.querySelector<HTMLTextAreaElement>('.ol-points')!.value
@@ -788,28 +994,20 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
     return out
   }
 
-  function wireOutline() {
-    const summary = el.querySelector<HTMLTextAreaElement>('.gen-summary')!
-    summary.value = result!.summary
-    const err = el.querySelector<HTMLElement>('.ed-generr')!
-    err.textContent = error
-    /* 摘要的字数实时跟着走：这一栏有上限，超了要当场看见。 */
-    const counter = el.querySelector<HTMLElement>('[data-count="summary"]')
-    const syncCounter = () => {
-      if (counter) counter.textContent = `${summary.value.length} / ${SUMMARY_MAX}`
-    }
-    syncCounter()
-    summary.addEventListener('input', () => { syncCounter(); outlineDirty = true })
-
-    el.querySelectorAll<HTMLElement>('.wd-outline-row').forEach((row) => {
+  /**
+   * 行上的监听。规划结束把页列表换成可编辑那版之后要**再绑一次** —— 旧节点
+   * 连着它身上的旧监听一起被换掉，所以不会重复绑定。
+   */
+  function bindRows(): void {
+    el.querySelectorAll<HTMLElement>('.wd-outline-row:not(.is-live)').forEach((row) => {
       const i = Number(row.dataset.i)
-      const src = result!.outline[i]
+      const src = result?.outline[i]
       /* 回填：页卡的内容在 DOM 里，而不是模型给的那份 state 里 —— 用户的改动
-         才是真值。 */
-      const note = row.querySelector<HTMLTextAreaElement>('.ol-note')!
-      note.value = src?.note || ''
-      const points = row.querySelector<HTMLTextAreaElement>('.ol-points')!
-      points.value = (src?.points || []).join('\n')
+         才是真值。流式那版已经把内容写进 markup 了，所以这里只补空的。 */
+      const note = row.querySelector<HTMLTextAreaElement>('.ol-note')
+      if (note && !note.value) note.value = src?.note || ''
+      const points = row.querySelector<HTMLTextAreaElement>('.ol-points')
+      if (points && !points.value) points.value = (src?.points || []).join('\n')
       /* 改过就算脏：「重新生成大纲」要丢东西，得先问一句。 */
       row.querySelectorAll('input, textarea, select').forEach((f) => {
         f.addEventListener('input', () => { outlineDirty = true })
@@ -819,17 +1017,43 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
       row.querySelector<HTMLButtonElement>('.ol-down')?.addEventListener('click', () => move(i, 1))
       row.querySelector<HTMLButtonElement>('.ol-del')?.addEventListener('click', () => removeAt(i))
     })
+  }
+
+  function wireOutline() {
+    const summary = el.querySelector<HTMLTextAreaElement>('.gen-summary')
+    const err = el.querySelector<HTMLElement>('.ed-generr')
+    if (err) err.textContent = error
+    /* 摘要的字数实时跟着走：这一栏有上限，超了要当场看见。 */
+    const counter = el.querySelector<HTMLElement>('[data-count="summary"]')
+    const syncCounter = () => {
+      if (counter && summary) counter.textContent = `${summary.value.length} / ${SUMMARY_MAX}`
+    }
+    if (summary) {
+      /* 规划中这一栏是空的、禁用的；写完了才交给用户改。 */
+      summary.disabled = !result
+      if (result && !summary.value) summary.value = result.summary
+      syncCounter()
+      summary.addEventListener('input', () => { syncCounter(); outlineDirty = true })
+    }
+    bindRows()
+    /* 把界面上正在编辑的内容收回 result：加页、回材料、重新生成都要它。
+       规划中 result 还不存在，这些按钮要么不在场要么被禁用，走到这里就退回。 */
+    const syncFromDom = () => {
+      if (!result) return false
+      result.outline = readOutlineFromDom()
+      if (summary) result.summary = summary.value
+      return true
+    }
 
     el.querySelector<HTMLButtonElement>('.wd-outline-add')?.addEventListener('click', () => {
-      result!.outline = readOutlineFromDom()
-      result!.outline.push({ kind: 'bullets', title: '', points: [] })
+      if (!syncFromDom() || !result) return
+      result.outline.push({ kind: 'bullets', title: '', points: [] })
       outlineDirty = true
       render()
     })
     /* 「改材料」：回到第一步改材料与主题，再重新生成。 */
     el.querySelector<HTMLButtonElement>('.wd-gen-reedit')?.addEventListener('click', () => {
-      result!.outline = readOutlineFromDom()
-      result!.summary = summary.value
+      if (!syncFromDom()) return
       step = 'input'
       error = ''
       render()
@@ -838,14 +1062,14 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
        用户刚敲的字，比慢半秒糟糕得多。 */
     el.querySelector<HTMLButtonElement>('.wd-gen-back')?.addEventListener('click', () => {
       if (outlineDirty && !window.confirm(t('重新生成大纲会丢掉你在这份大纲上的改动，继续？'))) return
-      result!.outline = readOutlineFromDom()
-      result!.summary = summary.value
+      syncFromDom()
       outlineDirty = false
       error = ''
       void runOutline()
     })
     el.querySelector<HTMLButtonElement>('.wd-gen-build')?.addEventListener('click', () => {
-      void runBuild(summary.value)
+      if (!result) return
+      void runBuild(summary ? summary.value : result.summary)
     })
   }
 
@@ -986,7 +1210,21 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
             /* 第 1 阶段的计划：服务端据此重渲染 design_spec / spec_lock，
                并给原生对象定 key。 */
             plan: result.plan,
-          }, (ev) => appendDesignLog(log, ev))
+          }, (ev) => {
+            appendDesignLog(log, ev)
+            /* ★ 这一页画完了 —— 当场把它铺到画布上，不用等整稿跑完。 */
+            if (ev.type === 'page-ok') {
+              const svg = typeof ev.svg === 'string' ? ev.svg : ''
+              if (svg) {
+                api.previewPage?.(
+                  Number(ev.index) || 0,
+                  svg,
+                  String(ev.title || ''),
+                  outline.length,
+                )
+              }
+            }
+          })
         : await generateNativeDeck({
             outline,
             topic,
@@ -1024,6 +1262,8 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
       render()
     } catch (e) {
       error = (e as Error).message
+      /* 这一轮没成：把铺在画布上的预览页撤掉，别让用户对着半成品发呆。 */
+      api.previewFailed?.()
       btn.disabled = false
       back.disabled = false
       btn.textContent = t('确认大纲并生成 PPT')
@@ -1043,6 +1283,7 @@ export function createAiPanel(api: AiPanelApi, initialStatus: ServerStatus): AiP
       result = null
       error = ''
       outlineDirty = false
+      livePages = []
       render()
     },
   }
@@ -1082,6 +1323,11 @@ const ICON_UP = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" str
 const ICON_DOWN = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3.4v9M4.4 8.8L8 12.4l3.6-3.6"/></svg>`
 
 const ICON_TRASH = `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.3h10.4M6.3 4.3V3a.7.7 0 0 1 .7-.7h2a.7.7 0 0 1 .7.7v1.3M4.2 4.3l.55 8.2a.8.8 0 0 0 .8.75h4.9a.8.8 0 0 0 .8-.75l.55-8.2"/></svg>`
+
+/* 页型下拉的小箭头：自己画，不用浏览器画的那个。
+   原因：原生下拉的箭头是系统控件画的，它自己还带一层框线 —— 在胶囊里，
+   系统框线、系统箭头、胶囊细边叠在一起就是「重影」。 */
+const ICON_CARET = `<svg viewBox="0 0 10 6" width="10" height="6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 1l4 4 4-4"/></svg>`
 
 /** 摘要的上限：卡片上那个「32 / 500」里的 500。 */
 const SUMMARY_MAX = 500
@@ -1187,6 +1433,11 @@ function appendDesignLog(host: HTMLElement | null, ev: DesignEvent): void {
     case 'page-error':
       text = `第 ${idx + 1} 页模型调用失败：${String(ev.detail || '')}`
       kind = 'bad'
+      break
+    case 'page-thinking-upgrade':
+      /* 快路径没画出来 → 换成「想得深」再画一遍。慢，但比整页被丢掉强。 */
+      text = `第 ${idx + 1} 页快路径没画出来，改用想得深的慢路径重画一次（会慢一些，但这一页不会丢）`
+      kind = 'warn'
       break
     case 'done':
       text = `完成 · ${String(ev.slides ?? '')} 页`

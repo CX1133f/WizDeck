@@ -161,6 +161,13 @@ interface Para {
   chars: number
   align: OutText['align']
   lineHeight: number
+  /**
+   * a:spcPts — an ABSOLUTE line spacing, in centipoints. It only becomes a
+   * multiplier once you divide it by the size the text is ACTUALLY drawn at,
+   * and that size is only known once the whole shape is read (the dominant
+   * run's own size). Kept raw here; resolved at assembly time.
+   */
+  spcPts?: number
   /** already-escaped bullet/number prefix, '' when none */
   prefix: string
 }
@@ -200,6 +207,14 @@ export function textFrom(sp: XElem, ctx: InheritCtx, deps: TextDeps): OutText | 
   for (const bp of bodyPrs) {
     const a = attr(bp, 'anchor')
     if (a !== undefined) { anchor = a; break }
+  }
+  // 书写方向与 anchor 同一条规矩：就近的 bodyPr 说了才算。`eaVert` / `vert` 是
+  // 竖排（中日韩直立、拉丁转 90°），对应画布上的 writing-mode: vertical-rl；
+  // `vert270` 是「整行旋转的横排」，不是竖排，留成横排而不是假装认得。
+  let vert: string | undefined
+  for (const bp of bodyPrs) {
+    const v = attr(bp, 'vert')
+    if (v !== undefined) { vert = v; break }
   }
   let fontScale = 1
   let lnScale = 1
@@ -292,12 +307,13 @@ export function textFrom(sp: XElem, ctx: InheritCtx, deps: TextDeps): OutText | 
     }
 
     let lineHeight = d.lineHeight
+    let spcPts: number | undefined
     const lnSpc = pPr ? kid(pPr, NS.a, 'lnSpc') : undefined
     if (lnSpc) {
       const spcPct = kid(lnSpc, NS.a, 'spcPct')
-      const spcPts = kid(lnSpc, NS.a, 'spcPts')
+      const spcPtsEl = kid(lnSpc, NS.a, 'spcPts')
       if (spcPct) lineHeight = intAttr(spcPct, 'val', 100000) / 100000
-      else if (spcPts && d.fontSize > 0) lineHeight = intAttr(spcPts, 'val', d.fontSize * 100) / 100 / d.fontSize
+      else if (spcPtsEl) spcPts = intAttr(spcPtsEl, 'val', d.fontSize * 100)
     }
 
     if (d.hasSpcBef || d.hasSpcAft || (pPr && (kid(pPr, NS.a, 'spcBef') || kid(pPr, NS.a, 'spcAft')))) {
@@ -392,7 +408,7 @@ export function textFrom(sp: XElem, ctx: InheritCtx, deps: TextDeps): OutText | 
       note('approximated', 'auto-number-frozen', 'auto-numbered list frozen to literal numbers at convert time; renumbering will not follow edits')
     }
 
-    paras.push({ pieces, chars, align, lineHeight, prefix })
+    paras.push({ pieces, chars, align, lineHeight, spcPts, prefix })
   }
 
   // Trailing empty paragraphs are producer noise (a bare endParaRPr closes
@@ -469,6 +485,20 @@ export function textFrom(sp: XElem, ctx: InheritCtx, deps: TextDeps): OutText | 
   const id = `txt${cnvIdOf(sp)}`
   if (autofit === 'sp' || autofit === 'absent') deps.needsRefit?.(id)
 
+  /* an ABSOLUTE line spacing (a:spcPts, in points) becomes a multiplier only
+     when you divide it by the size the text is ACTUALLY drawn at: the
+     dominant run's own size, scaled by any autofit shrink. Dividing by the
+     LIST LEVEL's default instead — the master's placeholder size, 15/18pt,
+     which has nothing to do with a 60pt headline — inflates the multiplier
+     two to four times. The text then overflows the box it was measured
+     against and lands on top of whatever sits below it: the deck looks like
+     it failed to render. */
+  let rawLineHeight = domPara.lineHeight
+  if (domPara.spcPts !== undefined) {
+    const drawnAt = dom.sizePt * (fontScale > 0 ? fontScale : 1)
+    if (drawnAt > 0) rawLineHeight = (domPara.spcPts / 100) / drawnAt
+  }
+
   return {
     type: 'text',
     id,
@@ -482,6 +512,7 @@ export function textFrom(sp: XElem, ctx: InheritCtx, deps: TextDeps): OutText | 
     color: dom.color,
     align: domPara.align,
     valign: anchor === 'ctr' ? 'middle' : anchor === 'b' ? 'bottom' : 'top',
-    lineHeight: round3(domPara.lineHeight * lnScale),
+    ...(vert === 'eaVert' || vert === 'vert' ? { vertical: true } : {}),
+    lineHeight: round3(rawLineHeight * lnScale),
   }
 }

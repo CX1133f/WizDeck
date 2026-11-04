@@ -280,6 +280,43 @@ try {
   check('生成结果里没有内容损失警告', !((native.json.warnings || []).join('\n')).includes('原生 PPT 导出'),
     (native.json.warnings || []).join('\n'))
 
+  /* ── 标题的规则：填了主题用主题，没填才用 AI 总结的那一个 ──────────────
+     这条要一路管到 .pptx 的文档属性 —— 下载后再打开又变回 'Imported deck'
+     等于没改（回读自 pptx 的标题就是那么来的）。 */
+  const titleCase = async (topic, aiTitle) => {
+    const r = await api(intel.url, '/decks/native', {
+      method: 'POST',
+      body: {
+        outline: o1.json.outline,
+        topic,
+        title: aiTitle,
+        summary: o1.json.summary,
+        theme: 'brand',
+        size: SIZE,
+      },
+    })
+    return r.json || {}
+  }
+  const withTopic = await titleCase('我给这份稿子起的名字', 'AI 总结的名字')
+  check('填了主题 → 画布标题就是主题', (withTopic.doc || {}).title === '我给这份稿子起的名字',
+    JSON.stringify((withTopic.doc || {}).title))
+  const noTopic = await titleCase('', 'AI 总结的名字')
+  check('没填主题 → 标题用 AI 总结的那一个', (noTopic.doc || {}).title === 'AI 总结的名字',
+    JSON.stringify((noTopic.doc || {}).title))
+  check('课件列表里的名字与画布一致', (noTopic.deck || {}).title === 'AI 总结的名字',
+    JSON.stringify((noTopic.deck || {}).title))
+  const titleDl = await fetch(`${intel.url}${(noTopic.native || {}).download || ''}`)
+  const titleBytes = new Uint8Array(await titleDl.arrayBuffer())
+  const titleRe = await fetch(`${intel.url}/api/v1/imports/pptx`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream' },
+    body: titleBytes,
+  })
+  const titleReopened = await titleRe.json()
+  check('标题写进了 .pptx 的文档属性（下载后再打开还是它）',
+    titleRe.status === 200 && (titleReopened.doc || {}).title === 'AI 总结的名字',
+    `${titleRe.status} ${JSON.stringify((titleReopened.doc || {}).title)}`)
+
   const dl = await fetch(`${intel.url}${native.json.native.download}`)
   const dlBytes = new Uint8Array(await dl.arrayBuffer())
   check('可以下载这份原生 .pptx', dl.status === 200

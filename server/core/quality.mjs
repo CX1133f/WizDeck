@@ -96,15 +96,12 @@ export function createQuality(opts) {
       for (const issue of cat.issues || []) {
         const msg = String(issue.message || issue.code || '').trim()
         if (!msg) continue
-        /* 建议类不是错误：检查器会写 "Recommendation: … No change is required for export."
-           —— 那是「小写 hex 也能转、但建议写成大写」这类提示，编译照样过。
-           把它当错误会让每一页都被打回、整份稿子出不来（实测踩过）。 */
-        const advisory = /^\s*Recommendation\b/i.test(msg) || /No change is required/i.test(msg)
-        if (advisory) { warnings.push(msg); continue }
-        /* blocking 与 introduced 是这页自己造成的 → 当错误；inherited 多半是源文件
-           带进来的历史问题，只作提示，免得把模型改成死循环。 */
-        if (key === 'inherited') warnings.push(msg)
-        else errors.push(msg)
+        /* ★ 与 pm-project.mjs 同一套口径：上游报告里 blocking = 错误，
+           introduced = **警告**（checker.py 的 _provenance_categories）。
+           上游 CLI 明说警告「不影响退出码，只有错误才会」（cli.py 的用法说明）。
+           早先这里把 introduced 当错误，于是每条上游警告都变成一次整页重问。 */
+        if (key === 'blocking') errors.push(msg)
+        else warnings.push(msg)
       }
     }
     return { ok: errors.length === 0, errors, warnings, available: true }

@@ -361,13 +361,15 @@ export function validateImageRefs(svg, pool = []) {
 /** 规划器的图片提示片段（进 strategist 的系统提示词）。 */
 export function imagePlanningHint() {
   return [
-    '## 图片（可选，默认不要）',
-    '如果这次要配图，在**需要图的那一页**的 pages[].images 里给一条：',
+    '## 图片（这一档已经打开了配图开关）',
+    '在**真正需要一张图**的页的 pages[].images 里给一条；不需要图的页就写 `[]`。',
     '  { "filename": "cover_bg.png", "purpose": "封面主视觉", "via": "ai",',
     '    "prompt": "给图像模型的一句话描述", "aspect_ratio": "16:9", "crop": "adaptive", "pattern": "P1 单视觉" }',
+    '· 封面页、章节页，以及要讲一个具体场景 / 物件 / 人物的页，通常值得一张图；',
+    '  纯文字页、数据页、目录页不需要图 —— 硬凑的图比没有图更差。',
     '· filename 必须是裸文件名（带扩展名），全稿不重名。',
     '· via 只能取 ai（AI 配图，给 prompt）/ web（网络搜图，给 query）/ user（用户自带，给 reference）。',
-    '· 一页最多一张图；**没有把握就不配**（纯文字稿子也是好稿子）。',
+    '· 一页最多一张图，全稿不超过 6 张。',
     '· 不要把正文、数据、项目符号烘进图里 —— 图是画面，不是文字容器。',
     '',
   ].join('\n')
@@ -430,13 +432,38 @@ export async function acquireImages({ project, requests, mode = 'auto', plan = {
            （checker.py:8622）。失败一律记 Needs-Manual，不记 Failed ——
            Failed 是「还没做完」，Needs-Manual 才是「这一稿就这么定了」。 */
         const status = item.status === 'Generated' ? 'Generated' : 'Needs-Manual'
-        statuses[item.filename] = {
-          status,
-          reference: item.last_error ? String(item.last_error).slice(0, 120) : '',
+        let reference = item.last_error ? String(item.last_error).slice(0, 120) : ''
+        /* ★ 上游的报错对用户没用（「OpenAI image generation failed (404): 」什么也没说）。
+           404 最常见的原因是**模型名不存在**（实测：端点的 /models 里没有它）——
+           这里把「去哪儿改」一并说清楚，别让人只看到一句英文。 */
+        if (reference && /\b404\b/.test(reference)) {
+          const model = clean(env.OPENAI_MODEL || env.QWEN_MODEL || env.GEMINI_MODEL || env.ZHIPU_MODEL || env.LAS_MODEL)
+          reference += model
+            ? `（配图模型「${model}」在这个端点上可能不存在 —— 在网页配置里点「测试连接」，会列出这个端点可用的图像模型）`
+            : '（在网页配置里点「测试连接」，会检查这个端点到底能不能出图）'
         }
+        statuses[item.filename] = { status, reference }
       }
       for (const r of ai) if (!statuses[r.filename]) statuses[r.filename] = { status: 'Needs-Manual' }
       if (!res.ok) warnings.push(`上游 image_gen.py 没有跑成功：${tail(res.output)}`)
+      /* ★★ 关键：上游对**永久错误**是逐行处理的 —— 那一行变 Needs-Manual，
+         脚本本身照样退出 0（image_gen.py:908「Permanent model or request errors
+         fail only their own row」）。所以 res.ok 为真，**一行警告都不会产生**：
+         用户选着「AI 配图」、等了两三分钟，稿子里一张图都没有，界面上只字未提。
+
+         这里自己数一遍：一行都没成时，必须说清楚「要了几张、成了几张」，
+         并把最常见的原因（模型名不在端点上）连同「去哪儿改」一并给出。 */
+      const generated = ai.filter((r) => statuses[r.filename] && statuses[r.filename].status === 'Generated').length
+      if (ai.length && generated === 0) {
+        const firstErr = ai.map((r) => (statuses[r.filename] || {}).reference || '').find(Boolean)
+        const model = clean(env.OPENAI_MODEL || env.QWEN_MODEL || env.GEMINI_MODEL || env.ZHIPU_MODEL || env.LAS_MODEL)
+        const why = /\b404\b/.test(firstErr)
+          ? `配图模型「${model || '（未配置）'}」在这个端点上不存在（取图接口回 404）—— 在网页配置里点「测试连接」，会列出这个端点可用的图像模型，换一个再生成`
+          : `上游没能出图${firstErr ? `：${firstErr}` : ''} —— 在网页配置里点「测试连接」可以先验一下这个端点到底能不能出图`
+        warnings.push(`这一稿要了 ${ai.length} 张 AI 配图，一张都没成（${why}）`)
+      } else if (generated < ai.length) {
+        warnings.push(`AI 配图只成了 ${generated}/${ai.length} 张，其余的页没有图`)
+      }
     }
   }
 
