@@ -47,6 +47,7 @@ const GROUPS = [
   { name: '规划阶段（ppt-master 的 Strategist → design_spec / spec_lock）', cmd: ['scripts/test-strategist.mjs'] },
   { name: '「要不要先想」开关（发到上游 + 端点不认时摘字段重问 + JSON 写坏重试）', cmd: ['scripts/test-thinking.mjs'] },
   { name: '工作台布局（四区 + 左栏单面板 + 三个标签 + 顶栏）', cmd: ['scripts/test-workbench-layout.mjs'] },
+  { name: '文本框编辑手势（卡片里的字双击就开 · 一个外框 · 双击不挪位）', cmd: ['scripts/test-slides-text-edit-gesture.mjs'] },
   { name: '材料抽取（Word / PDF / PPT / TXT → 纯文本）', cmd: ['scripts/test-material-extract.mjs'] },
   { name: '上游网络层（流式 + 错误翻译）', cmd: ['scripts/test-ai-transport.mjs'] },
   { name: '单页失败不拖垮整稿（抖动重试 + roster 与文件一起重排）', cmd: ['scripts/test-resilience.mjs'] },

@@ -765,6 +765,14 @@ a.ed-btn { text-decoration: none; }  /* the update block's "What's new" link is 
 }
 /* !important: Moveable writes display/visibility inline (as .ed-reader does) */
 .ed-stage-scale:has(.wizdeck-editing) .moveable-control-box { visibility: hidden !important; }
+/* A group gives Moveable a dozen targets, and GroupMoveable nests a control box
+   for EACH member inside the group's box. Only the union box is worth drawing:
+   the member rings are what turned a selected card into a stack of blue frames —
+   the step badge squared off, the text ringed twice — and not one of them is a
+   handle. The group's own lines, controls and drag area are direct children of
+   its box, so nothing you can act on disappears with these. !important because
+   Moveable writes display on every control box itself. */
+.moveable-control-box .moveable-control-box { display: none !important; }
 
 /* ————— properties panel ————— */
 

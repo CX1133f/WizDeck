@@ -88,6 +88,8 @@ WizDeck 是一套前后端一体的演示引擎：
 - **生成提速 · 后半段（逐页快模型）**：网页「模型配置」里多一个「逐页模型（可留空）」——
   只换第 2 阶段画页面的模型，规划仍用主模型；留空＝行为与从前完全一样，「测试连接」
   一并测它。同提示词实测 ultraspeed 3 页 81.3 秒 vs flash 598.8 秒（快 7.4 倍）。
+- **同期并行进来的改动**：卡片里的字双击就开编辑、只画一个外框、双击不挪位（真实鼠标
+  回归 `scripts/test-slides-text-edit-gesture.mjs`）。
 - **回归**：全量 **28 组通过**（生成入口 175/175、主线 52/52、逐页并发 24/24、压字 29/29）；
   convert 套件 26 个 rig 的失败集合与基线**逐字一致** —— 新问题没有被藏进旧的失败里。
 
@@ -656,6 +658,7 @@ npm run test:generate-ui   # 真点一次「材料 → 大纲 → 课件」（�
 npm run test:design-route  # 主线：风格 + 原生对象 + ppt-master 编译 + 原件下载
 npm run test:strategist    # 规划阶段：Strategist → design_spec / spec_lock（过上游校验）
 node scripts/test-workbench-layout.mjs   # 工作台布局（四区 / 两个模式 / 三个标签 / 顶栏顺序）
+node scripts/test-slides-text-edit-gesture.mjs  # 文本框编辑手势（卡片里的字双击就开 / 一个外框 / 双击不挪位）
 node scripts/test-material-extract.mjs   # 材料抽取（Word / PDF / PPT / TXT → 纯文本）
 node scripts/test-ai-transport.mjs        # 上游网络层（流式绕开 300 秒上限 + 网络错误说人话）
 node scripts/test-design-concurrency.mjs  # 逐页并发（并发真发生 + 产物不乱序 + 跨页锚点 + 熔断）
@@ -675,6 +678,7 @@ node scripts/test-thinking.mjs           # 「要不要先想」：开关真的�
 | `scripts/test-design-route.mjs` | 主线：14 套风格进提示词、数据页出**真表格真图表**、原件下载、改过后的降级 |
 | `scripts/test-strategist.mjs` | 规划阶段：沟通契约 / 叙事模式 / roster、两份 spec 是上游语法、**过上游 `project_manager.py validate`**、页 brief 来自上游 `page-context` |
 | `scripts/test-workbench-layout.mjs` | 工作台：四区的顺序与宽度、左栏两个模式、右栏三个标签、顶栏控件顺序、窄窗口不塌、手机档 ⋯ 菜单里的二级下拉不叠字 |
+| `scripts/test-slides-text-edit-gesture.mjs` | 文本框编辑手势（真鼠标，无头 Chrome）：点一个成员选中整组却**只画一个外框**、双击打开被点的那一行（Moveable 的拖拽罩层不再吃掉第二下）、两下之间手抖 3/8/20px **一个元素都不挪**、编辑时选中面与属性栏收窄到这一行、提交后仍是这一行；回归：拖动整组、拖角手柄改尺寸、Alt 单击穿透、没编组的文本照旧双击可编辑 |
 | `scripts/test-material-extract.mjs` | 材料抽取：docx / pptx / pdf / txt 的纯文本、坏文件与体积上限的诚实报错 |
 | `scripts/test-ai-transport.mjs` | 上游网络层：请求确实走流式（绕开 Node 内置 fetch 的 300 秒上限）、不认 stream 会退回非流式、网络错误翻成人话、整稿死在「没调到模型」上时说的是这一件事 |
 | `scripts/test-design-concurrency.mjs` | 逐页并发：并发真发生（同时在飞 > 1）、**产物顺序仍按大纲**、每页拿到同一份全篇锚点、模型调不通时提前收手、并发档位调回 1 时行为不变 |

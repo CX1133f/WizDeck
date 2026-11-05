@@ -355,8 +355,12 @@ export class SlideCanvas {
     // which otherwise swallows clicks over the current selection.
     document.addEventListener('mousedown', (ev) => {
       if (!ev.altKey || ev.button !== 0 || this.pathEditor.active || this.bezierEditor.active) return
-      // Alt on a resize/rotate handle means center-scale, not deep-select
-      if (ev.target instanceof Element && ev.target.closest('.moveable-control-box')) return
+      // Alt on a resize/rotate handle means center-scale, not deep-select. Only
+      // Moveable's real chrome counts here: its drag area lives inside the same
+      // box and covers the whole selection, so bailing on the box meant Alt-click
+      // stopped digging exactly when the card was already selected — the one time
+      // you need it to reach the text inside.
+      if (ev.target instanceof Element && ev.target.closest('.moveable-control, .moveable-line')) return
       const r = this.scaleHost.getBoundingClientRect()
       if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) return
       if (ev.target instanceof Element && ev.target.closest('.ed-thumbs, .ed-props, .ed-topbar')) return
@@ -366,23 +370,42 @@ export class SlideCanvas {
     }, true)
 
     this.stage.addEventListener('dblclick', (ev) => {
-      // Look for TextElement, and then CodeElement
-      const selectors = [
-        '.wizdeck-el-text',
-        '.wizdeck-el-code'
-      ]
-      var textEl: HTMLElement | null = null
-      for (const selector of selectors) {
-        textEl = (ev.target as HTMLElement).closest<HTMLElement>(selector)
-        if (textEl) break
-      }
+      const target = ev.target as HTMLElement
+      const textEl = target.closest<HTMLElement>('.wizdeck-el-text, .wizdeck-el-code')
       if (textEl) { this.startTextEdit(textEl); return }
-      const td = (ev.target as HTMLElement).closest<HTMLElement>('.wizdeck-el-table td[data-c]')
+      const td = target.closest<HTMLElement>('.wizdeck-el-table td[data-c]')
       if (td) { this.editCellFromTd(td); return }
       // a picture: double-click opens crop mode (pan + zoom inside the frame)
-      const pic = (ev.target as HTMLElement).closest<HTMLElement>('.wizdeck-el-image')
-      if (pic?.dataset.elId) this.startCropEdit(pic.dataset.elId)
+      const pic = target.closest<HTMLElement>('.wizdeck-el-image')
+      if (pic?.dataset.elId) { this.startCropEdit(pic.dataset.elId); return }
+      // Nothing in the event's own ancestry is editable — but the POINT may
+      // still be on something. Moveable paints a drag area across a selected
+      // group, so the second press of a double-click lands on that area and the
+      // routes above never reach the text inside a card: opening one took an
+      // Alt-click to ungroup the selection first. Ask what is PAINTED here,
+      // which is the question the touch route already asks (see touchend).
+      const hitId = this.topElementAt(ev.clientX, ev.clientY)
+      const hit = hitId ? this.scaleHost.querySelector<HTMLElement>(`[data-el-id="${CSS.escape(hitId)}"]`) : null
+      if (!hit) return
+      if (hit.matches('.wizdeck-el-text, .wizdeck-el-code')) this.startTextEdit(hit)
+      else if (hit.matches('.wizdeck-el-table')) this.editCellUnder(hit, ev.clientX, ev.clientY)
+      else if (hit.dataset.elId && hit.matches('.wizdeck-el-image')) this.startCropEdit(hit.dataset.elId)
     })
+
+    // …and the press that belongs to a double-click must not move anything.
+    // Moveable takes that press from the drag area it paints over a selection, so
+    // opening a card's text shifted the card by however far the hand travelled
+    // between the two clicks — into the document and the undo history, before the
+    // editor even opened. Past a few pixels gesto swallows the click as well, so
+    // the edit never came either. Abandon the gesture here and refuse the commit
+    // at dragEnd (dropDoubleClickDrag).
+    document.addEventListener('mousedown', (ev) => {
+      if (ev.button !== 0) return
+      const r = this.scaleHost.getBoundingClientRect()
+      if (ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom) return
+      this.doublePress = ev.detail >= 2
+      if (this.doublePress) (this.moveable as unknown as { stopDrag?: () => void }).stopDrag?.()
+    }, true)
 
     // Touch has no double-click. Selecto and Moveable preventDefault the touch
     // stream they handle, so the synthesized mouse events never arrive on the
@@ -1116,6 +1139,18 @@ export class SlideCanvas {
 
   /** ⌘/Ctrl-drag duplicate: originals move, copies stay behind (committed at drag end) */
   private pendingCopy: SlideElement[] | null = null
+  /** The press now in flight is the second one of a double-click, not a drag. */
+  private doublePress = false
+
+  /** Put the selected nodes back in the frames the model holds. */
+  private restoreFrames() {
+    for (const node of this.selectedNodes()) {
+      const el = this.store.element(node.dataset.elId ?? '')
+      if (!el) continue
+      node.style.left = `${el.x}px`
+      node.style.top = `${el.y}px`
+    }
+  }
 
   private wireMoveable() {
     const mv = this.moveable
@@ -1241,11 +1276,24 @@ export class SlideCanvas {
       }
       this.commitDomFrames(this.selectedNodes())
     }
+    // A drag that began on the second press of a double-click is hand jitter, not
+    // an intent to move — the author is opening a text. Refuse the commit and put
+    // the frames back, or every double-click would leave the deck a few pixels out
+    // of place and an undo step nobody asked for.
+    const dropDoubleClickDrag = (isDrag: boolean) => {
+      if (!this.doublePress) return false
+      this.doublePress = false
+      this.pendingCopy = null
+      if (isDrag) this.restoreFrames()
+      return true
+    }
     mv.on('dragEnd', ({ isDrag }) => {
+      if (dropDoubleClickDrag(isDrag)) return
       if (isDrag) commitFrames()
       else this.pendingCopy = null
     })
     mv.on('dragGroupEnd', ({ isDrag }) => {
+      if (dropDoubleClickDrag(isDrag)) return
       if (isDrag) commitFrames()
       else this.pendingCopy = null
     })
@@ -1469,6 +1517,14 @@ export class SlideCanvas {
       code.after(document.createTextNode('\u200b'))
     }
     this.editing = node
+    // The card you double-clicked is a group of a dozen elements, but the thing
+    // being edited is this one text. Put the selection on it: otherwise the
+    // panel keeps offering group controls while the caret is in a single line,
+    // and ⌫/arrows after the edit act on the whole card.
+    const editId = node.dataset.elId
+    if (editId && !(this.store.selection.length === 1 && this.store.selection[0] === editId)) {
+      this.store.select([editId])
+    }
     this.editListeners?.abort()
     this.editListeners = new AbortController()
     const signal = this.editListeners.signal
