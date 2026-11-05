@@ -100,6 +100,9 @@ export async function createApp(options = {}) {
     dataDir: config.dataDir,
     env,
     provider: config.ai.provider,
+    /* 宿主可以单独注入「逐页模型」：TeacherWiz 的规划与画版面常常是两个模型
+       （规划要想得周全，画版面要照合同执行且解码快）。没注入时逐页用主模型。 */
+    designProvider: config.ai.designProvider,
     timeoutMs: config.ai.timeoutMs,
     enabled: config.ai.webConfig,
     log,
@@ -117,7 +120,12 @@ export async function createApp(options = {}) {
   imageSettings.apply()
 
   const pipeline = createPipeline({
-    ai: { resolve: () => aiSettings.resolve() },
+    ai: {
+      resolve: () => aiSettings.resolve(),
+      /* 「逐页画版面」那一步可以换一个模型（网页配置里多一个字段）。
+         没配就是主模型 —— 行为与从前完全一样。 */
+      resolveDesign: () => aiSettings.resolveDesign(),
+    },
     /* 第 1 阶段有自己的预算（见 config.ai.outlineTimeoutMs 的注释）：这一份计划
        本来就大，推理模型还要先「想」一会儿。**不要**再往回压到 180 秒 ——
        那会让「生成大纲」变成掷硬币。 */

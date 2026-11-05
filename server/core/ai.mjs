@@ -141,7 +141,108 @@ export function aiError(code, detail, raw = '') {
   return new AppError(STATUS[code] || 502, code, detail, raw)
 }
 
-/** 模型爱把 JSON 包在围栏或一段客套话里；这里把它捞出来。 */
+/**
+ * 把模型偶尔写坏的 JSON **就地修好**。
+ *
+ * 为什么值得做：模型写坏一份 JSON 时，宿主的唯一补救是**整份重问一次** ——
+ * 而第 1 阶段那一次就是两百多秒（实测：计划里多了一个 `]`，解析失败，重问一轮，
+ * 规划从 200 秒变成 400 秒）。能修回来的坏 JSON 不该付这个钱。
+ *
+ * 修的是**模型常见的那几种手滑**，不是「什么都能救」：
+ *   · 多一个闭合符（`}` 后面又跟了个 `]`）—— 实测最常见的一种；
+ *   · 少了闭合符（数组/对象没关上）；
+ *   · 字符串里有裸的控制字符（换行、制表）；
+ *   · 字符串里没转义的引号（`他说"好"`）；
+ *   · 尾逗号（`{"a":1,}`）。
+ * 修完还解析不了，就老实报解析失败 —— 宁可不修，也不要**修出一个看着能解析、
+ * 内容却错了**的 JSON（那比失败更坏：页会按错的内容画出来）。
+ *
+ * @returns {string|null} 修好的 JSON 文本；修不了就是 null。
+ */
+export function repairJson(text) {
+  if (typeof text !== 'string') return null
+  let s = text
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  if (fence) s = fence[1]
+  const start = s.indexOf('{')
+  const end = s.lastIndexOf('}')
+  if (start < 0 || end <= start) return null
+  const body = s.slice(start, end + 1)
+
+  let out = ''
+  const stack = []          // '{' 与 '['，用来判断闭合符对不对得上
+  let inStr = false
+  let escaped = false
+
+  /** 去掉紧挨着闭合符之前那个多余的逗号。 */
+  const dropTrailingComma = () => {
+    if (out.endsWith(',')) out = out.slice(0, -1)
+  }
+
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]
+    if (inStr) {
+      if (escaped) { out += ch; escaped = false; continue }
+      if (ch === '\\') { out += ch; escaped = true; continue }
+      if (ch === '"') {
+        /* 这个引号是**真的结束**，还是字符串里没转义的引号？
+           合法 JSON 里，字符串后面只可能是 , } ] : —— 别的字符就说明模型忘了转义。 */
+        let j = i + 1
+        while (j < body.length && /\s/.test(body[j])) j++
+        const next = body[j] || ''
+        if (next && next !== ',' && next !== '}' && next !== ']' && next !== ':') {
+          out += '\\"'
+          continue
+        }
+        inStr = false
+        out += ch
+        continue
+      }
+      const code = ch.charCodeAt(0)
+      if (code < 0x20) { out += ch === '\n' ? '\\n' : ch === '\r' ? '\\r' : ch === '\t' ? '\\t' : `\\u${code.toString(16).padStart(4, '0')}`; continue }
+      out += ch
+      continue
+    }
+    if (ch === '"') { inStr = true; out += ch; continue }
+    if (ch === '{' || ch === '[') { stack.push(ch); out += ch; continue }
+    if (ch === '}' || ch === ']') {
+      const want = ch === '}' ? '{' : '['
+      const top = stack[stack.length - 1]
+      if (top === want) { stack.pop(); dropTrailingComma(); out += ch; continue }
+      /* 对不上：这个闭合符是多余的（比如多写的一个 `]`），丢掉它，
+         让后面真正配对的那个来收尾。 */
+      continue
+    }
+    if (ch === ',') {
+      /* 尾逗号：`{"a":1,}`。先记着，看下一个非空白字符是不是闭合符。 */
+      let j = i + 1
+      while (j < body.length && /\s/.test(body[j])) j++
+      const next = body[j] || ''
+      if (next === '}' || next === ']') continue
+      /* 空值：`{"a":,"b":2}` —— 冒号后面直接是逗号。补一个 null，
+         总比整份作废强。 */
+      if (/:\s*$/.test(out)) out += 'null'
+      out += ch
+      continue
+    }
+    out += ch
+  }
+  if (inStr) out += '"'
+  while (stack.length) { dropTrailingComma(); out += stack.pop() === '{' ? '}' : ']' }
+  try {
+    JSON.parse(out)
+    return out
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 模型爱把 JSON 包在围栏或一段客套话里；这里把它捞出来。
+ *
+ * 解析不了的时候**先就地修一次**（见 repairJson）：模型偶尔的括号笔误不值得
+ * 为它整份重问一遍 —— 那一次重问是两百多秒。
+ */
 export function extractJson(text) {
   if (typeof text !== 'string' || !text.trim()) {
     throw aiError('empty-response', '模型没有返回内容')
@@ -154,9 +255,35 @@ export function extractJson(text) {
   if (start < 0 || end <= start) {
     throw aiError('not-json', '模型返回的不是 JSON')
   }
+  const body = s.slice(start, end + 1)
   try {
-    return JSON.parse(s.slice(start, end + 1))
+    return JSON.parse(body)
   } catch {
+    const fixed = repairJson(body)
+    if (fixed) return JSON.parse(fixed)
+    throw aiError('bad-json', '模型返回的 JSON 解析不了')
+  }
+}
+
+/** extractJson 的详细版：顺带告诉调用方「这份 JSON 是修过的」。 */
+export function extractJsonDetailed(text) {
+  if (typeof text !== 'string' || !text.trim()) {
+    throw aiError('empty-response', '模型没有返回内容')
+  }
+  let s = text.trim()
+  const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/i)
+  if (fence) s = fence[1].trim()
+  const start = s.indexOf('{')
+  const end = s.lastIndexOf('}')
+  if (start < 0 || end <= start) {
+    throw aiError('not-json', '模型返回的不是 JSON')
+  }
+  const body = s.slice(start, end + 1)
+  try {
+    return { json: JSON.parse(body), repaired: false }
+  } catch {
+    const fixed = repairJson(body)
+    if (fixed) return { json: JSON.parse(fixed), repaired: true }
     throw aiError('bad-json', '模型返回的 JSON 解析不了')
   }
 }
@@ -352,7 +479,8 @@ export async function completeJson(provider, messages, opts = {}) {
      种病**，不该报成「模型返回的不是 JSON」——那会把人引到地址/模型名上去。 */
   if (r.truncated) {
     try {
-      return { json: extractJson(r.text), model: r.model, host: r.host, usage: r.usage, truncated: true }
+      const got = extractJsonDetailed(r.text)
+      return { json: got.json, model: r.model, host: r.host, usage: r.usage, truncated: true, repaired: got.repaired }
     } catch {
       throw aiError(
         'ai-truncated',
@@ -361,7 +489,8 @@ export async function completeJson(provider, messages, opts = {}) {
     }
   }
   try {
-    return { json: extractJson(r.text), model: r.model, host: r.host, usage: r.usage, truncated: false }
+    const got = extractJsonDetailed(r.text)
+    return { json: got.json, model: r.model, host: r.host, usage: r.usage, truncated: false, repaired: got.repaired }
   } catch (e) {
     /* 解析失败时补上是谁回的：只说「不是 JSON」，排查的人不知道去问哪个上游。 */
     if (e instanceof AppError) throw aiError(e.code, `${r.host}：${e.detail}`)

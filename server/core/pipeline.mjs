@@ -44,10 +44,32 @@ export function createPipeline(config = {}) {
   const resolve = typeof ai.resolve === 'function'
     ? ai.resolve
     : () => resolveProvider(ai)
+  /* 「逐页画版面」那一步可以换一个模型（部署方在网页配置里填）。
+     没配的宿主没有这一层 —— resolveDesign 缺席时就用主模型。 */
+  const resolveDesign = typeof ai.resolveDesign === 'function' ? ai.resolveDesign : null
 
   /** 这一次请求用哪个 provider；没有就抛 503，措辞点明缺哪一项。 */
   function provider() {
     const resolved = resolve()
+    if (!resolved.ok) {
+      const err = new Error(resolved.reason)
+      err.code = 'ai-missing'
+      err.status = 503
+      throw err
+    }
+    return resolved
+  }
+
+  /**
+   * 逐页画版面那一步用哪个 provider。
+   *
+   * 为什么能跟规划那一步分开：规划要的是「想得周全」，画版面是「照着合同执行」，
+   * 而画版面是整条链最慢的一段（每页一次模型调用，实测 71~407 秒）。同一端点上
+   * 解码快的模型在这一步能快好几倍 —— 宿主按需把快模型填进网页配置即可。
+   * 没填就用主模型，行为与从前完全一样。
+   */
+  function designProvider() {
+    const resolved = resolveDesign ? resolveDesign() : resolve()
     if (!resolved.ok) {
       const err = new Error(resolved.reason)
       err.code = 'ai-missing'
@@ -222,7 +244,17 @@ export function createPipeline(config = {}) {
     return resolved.info
   }
 
-  return { strategist, deck, provider, info, timeouts }
+  /**
+   * 逐页画版面那一步的能力面（不含密钥）。
+   * 运维看这个就能知道「这一稿的版面是哪个模型画的」—— 配了逐页模型时它与
+   * 主模型不是同一个。
+   */
+  function designInfo() {
+    const resolved = resolveDesign ? resolveDesign() : resolve()
+    return resolved.info
+  }
+
+  return { strategist, deck, provider, designProvider, info, designInfo, timeouts }
 }
 
 export { THEMES }

@@ -1351,6 +1351,30 @@ def _is_cjk(ch: str) -> bool:
     return is_cjk_char(ch)
 
 
+# 中西文之间的自动间距（镜像 svg_to_pptx/drawingml/utils.py 的同名常量）。
+#
+# 渲染器（PowerPoint 的「按中文习惯控制西文与中文之间的间距」默认开启，
+# LibreOffice 同）在**汉字与西文相邻**的地方插入一小段额外间距。宽度估算
+# 不计这一项，盒子/折行点就比实际渲染窄：渲染器（忽略 wrap="none" 的那些）
+# 只好在盒子里折行，第二行溢出盒底压住下一段文字。
+#
+# 实测（2026-11-04，LibreOffice 渲染 1920x1080 画布，逐字符量 bbox）：
+# 「2分15秒」@104px —— 每个中西文边界多出 24.94px = 0.24em。取 0.25em。
+CJK_LATIN_SPACING_EM = 0.25
+
+
+def _script_transition_count(text: str) -> int:
+    """Count the CJK<->non-CJK boundaries in a run of text."""
+    count = 0
+    previous_cjk: bool | None = None
+    for ch in text:
+        cjk = _is_cjk(ch)
+        if previous_cjk is not None and cjk != previous_cjk:
+            count += 1
+        previous_cjk = cjk
+    return count
+
+
 def _char_width(ch: str, font_size: float, bold: bool) -> float:
     """Estimate a single character's rendered width in pixels.
 
@@ -1383,8 +1407,21 @@ def _char_width(ch: str, font_size: float, bold: bool) -> float:
 
 def _estimate_run_width(text: str, run: TextRun) -> float:
     glyph_width = sum(_char_width(c, run.font_size_px, run.bold) for c in text)
+    # Negative tracking is kept here on purpose, while the export direction
+    # (svg_to_pptx/drawingml/elements.py) refuses to subtract it. The two
+    # directions measure **different renderers**: this one measures the SVG
+    # that is about to be written out, and the browser applies the
+    # ``letter-spacing`` attribute the SVG carries — so the tightened width is
+    # what the editor actually draws. The export direction measures a
+    # PowerPoint/LibreOffice frame, and a renderer that ignores the tracking
+    # leaves the line wider, so its frame has to be sized for the wider case.
     tracking_width = run.letter_spacing_px * max(len(text) - 1, 0)
-    return (glyph_width + tracking_width) * 1.05
+    # The renderer's Asian/Western spacing at each script boundary: a real
+    # advance, so it is added before the bold multiplier like the glyphs are.
+    spacing_width = (
+        CJK_LATIN_SPACING_EM * run.font_size_px * _script_transition_count(text)
+    )
+    return (glyph_width + tracking_width + spacing_width) * 1.05
 
 
 def _advance_width(ch: str, index_in_segment: int, run: TextRun) -> float:
@@ -1409,6 +1446,9 @@ def _find_break_point(
     for i in range(start, len(text)):
         ch = text[i]
         ch_w = _advance_width(ch, i - start, run)
+        if i > start and _is_cjk(ch) != _is_cjk(text[i - 1]):
+            # The renderer's Asian/Western spacing at this script boundary.
+            ch_w += CJK_LATIN_SPACING_EM * run.font_size_px
         if cur_w + ch_w > max_width:
             if last_break > start:
                 return last_break, last_break_w
@@ -1497,6 +1537,8 @@ def _wrap_paragraph_into_lines(
                     continue
                 end = i + 1
                 used = _advance_width(text[i], 0, run)
+                if i > 0 and _is_cjk(text[i]) != _is_cjk(text[i - 1]):
+                    used += CJK_LATIN_SPACING_EM * run.font_size_px
 
             chunk = text[i:end]
             lines[-1].append(_copy_run(run, text=chunk))

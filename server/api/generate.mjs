@@ -474,7 +474,9 @@ export function registerGenerateRoutes(router, ctx, prefix) {
   router.post(`${prefix}/decks/design`, async ({ body }) => {
     const input = readDeckInput(body, config)
     const t0 = Date.now()
-    const resolved = pipeline.provider()          /* {ok, provider, info}；未配模型时在这里就 503 */
+    /* 这一步可以用**另一个模型**（网页配置里的「逐页模型」）：画版面是照着合同
+       执行，而它是整条链最慢的一段。未配逐页模型时就是主模型，行为不变。 */
+    const resolved = pipeline.designProvider()     /* {ok, provider, info}；未配模型时在这里就 503 */
     const provider = resolved.provider
     const convert = await ctx.getConvert()
     const designer = createDesigner({ native: ctx.native, convert, root: ctx.config.root })
@@ -592,7 +594,8 @@ export function registerGenerateRoutes(router, ctx, prefix) {
     if (typeof keepalive.unref === 'function') keepalive.unref()
     try {
       const input = readDeckInput(body, config)
-      const resolved = pipeline.provider()
+      /* 同非流式那条：逐页画版面可以用另一个模型（网页配置里的「逐页模型」）。 */
+      const resolved = pipeline.designProvider()
       const provider = resolved.provider
       const convert = await ctx.getConvert()
       const designer = createDesigner({ native: ctx.native, convert, root: ctx.config.root })

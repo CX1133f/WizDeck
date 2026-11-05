@@ -47,6 +47,9 @@ function readInput(body = {}) {
   return {
     baseUrl: asString(body.baseUrl),
     model: asString(body.model),
+    /* 「逐页模型」：**没传**这一项就沿用已保存的那一份（别的客户端只改主模型时
+       不该把它顺手清掉）；传了空串 = 明确要清掉（回到「用主模型」）。 */
+    designModel: body.designModel === undefined ? undefined : asString(body.designModel),
     apiKey: asString(body.apiKey),
   }
 }

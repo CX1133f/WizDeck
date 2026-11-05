@@ -258,6 +258,65 @@ try {
     check('嵌套情况下包里仍数到真表格', seen.tables >= 1, JSON.stringify(seen))
   }
 
+  /* ── 7. 逐页模型：画版面那一步可以换一个模型 ──────────────────────── */
+  console.log('\n— 逐页模型（画版面那一步可以换一个模型）—')
+  {
+    /* 假上游把每次调用都记下来了（calls[].model）—— 这里就靠它看「哪一步用了哪个模型」。
+       两步的系统提示词不同：画页那一步的提示词里带页面角色约定
+       （data-pptx-page-role），规划那一步不带。 */
+    const isPageCall = (c) => /data-pptx-page-role|演示版面设计师/.test(c.system || '')
+    const FAST = 'fast-page-model'
+
+    /* ① 没配逐页模型：两段都用主模型（行为与从前完全一样）。 */
+    const aiPlain = await startFakeAi()
+    const srvPlain = await startServer({
+      env: { WIZDECK_AI_BASE_URL: aiPlain.url, WIZDECK_AI_API_KEY: 'sk-plain', WIZDECK_AI_MODEL: MODEL },
+    })
+    cleanups.push(() => aiPlain.stop(), () => srvPlain.stop())
+    await fetch(`${srvPlain.url}/api/v1/outlines`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ topic: '逐页模型', pages: 3 }),
+    })
+    await fetch(`${srvPlain.url}/api/v1/decks/design`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ outline: [{ kind: 'cover', title: '封面', core_message: '开场' }], topic: '逐页模型', theme: 'brand', retries: 0 }),
+    })
+    const plainPages = aiPlain.calls.filter(isPageCall)
+    const plainPlan = aiPlain.calls.filter((c) => !isPageCall(c))
+    check('没配逐页模型时，画页那一步用主模型',
+      plainPages.length > 0 && plainPages.every((c) => c.model === MODEL),
+      `画页调用 ${plainPages.length} 次：${[...new Set(plainPages.map((c) => c.model))].join(',')}`)
+    check('没配逐页模型时，规划那一步也用主模型',
+      plainPlan.length > 0 && plainPlan.every((c) => c.model === MODEL),
+      `规划调用 ${plainPlan.length} 次：${[...new Set(plainPlan.map((c) => c.model))].join(',')}`)
+
+    /* ② 配了逐页模型：只有画页那一步换过去，规划仍旧用主模型。 */
+    const aiFast = await startFakeAi()
+    const srvFast = await startServer({
+      env: {
+        WIZDECK_AI_BASE_URL: aiFast.url, WIZDECK_AI_API_KEY: 'sk-fast',
+        WIZDECK_AI_MODEL: MODEL, WIZDECK_AI_DESIGN_MODEL: FAST,
+      },
+    })
+    cleanups.push(() => aiFast.stop(), () => srvFast.stop())
+    await fetch(`${srvFast.url}/api/v1/outlines`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ topic: '逐页模型', pages: 3 }),
+    })
+    await fetch(`${srvFast.url}/api/v1/decks/design`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ outline: [{ kind: 'cover', title: '封面', core_message: '开场' }], topic: '逐页模型', theme: 'brand', retries: 0 }),
+    })
+    const fastPages = aiFast.calls.filter(isPageCall)
+    const fastPlan = aiFast.calls.filter((c) => !isPageCall(c))
+    check('配了逐页模型后，画页那一步用逐页模型',
+      fastPages.length > 0 && fastPages.every((c) => c.model === FAST),
+      `画页调用 ${fastPages.length} 次：${[...new Set(fastPages.map((c) => c.model))].join(',')}`)
+    check('配了逐页模型后，规划那一步仍用主模型',
+      fastPlan.length > 0 && fastPlan.every((c) => c.model === MODEL),
+      `规划调用 ${fastPlan.length} 次：${[...new Set(fastPlan.map((c) => c.model))].join(',')}`)
+  }
+
   console.log('')
   if (!canNative) {
     console.log('跳过（不算失败）：没有 Python 编译器，主线最后一段本次未验证')

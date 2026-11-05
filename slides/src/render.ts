@@ -384,6 +384,14 @@ export function resolveMath(html: string, hint?: (what: string) => string): stri
  * spans: a `<span style>` route would need the sanitizer to start reasoning
  * about declarations, and this format's whole defence is that it does not.
  *
+ * The ONE declaration that survives is `font-size` on a `<span>`, and only
+ * after it has been re-read as a plain pixel number: the reader (convert/
+ * text.ts) needs it to carry a RUN's size — a stat line is "18.4" at 286px
+ * beside its unit label at 104px, and without the span the editor draws the
+ * label at 286px, wraps the line and drops it on the badge below. The value
+ * is clamped and re-emitted by this module, never passed through: a pasted
+ * deck cannot smuggle a colour, a url() or an expression through it.
+ *
  * The block tags (UL/OL/LI, H1/H2) are newer than the inline ones. An older
  * shell that has not heard of them UNWRAPS them and keeps the words, so a deck
  * with lists opens everywhere — it simply loses the bullets until the reader
@@ -394,6 +402,28 @@ const ALLOWED_TAGS = new Set([
   'B', 'I', 'U', 'BR', 'SPAN', 'DIV', 'P', 'STRONG', 'EM', 'S', 'CODE',
   'UL', 'OL', 'LI', 'H1', 'H2', 'A',
 ])
+
+/** The one style declaration a span may carry, re-read rather than trusted. */
+const FONT_SIZE_DECL = /(^|;)\s*font-size\s*:\s*(\d+(?:\.\d+)?)px\s*(;|$)/i
+/** Font sizes a slide can carry: 1px..400px. Anything else is dropped. */
+const FONT_SIZE_MIN = 1
+const FONT_SIZE_MAX = 400
+
+/**
+ * The font-size a span declares, in px, or undefined when it declares none
+ * (or one this format refuses). The declaration is RE-READ from the string:
+ * the value that comes out is a number this module built, so nothing else in
+ * the declaration can ride along with it.
+ */
+function spanFontSize(el: HTMLElement): number | undefined {
+  const style = el.getAttribute('style')
+  if (!style) return undefined
+  const m = FONT_SIZE_DECL.exec(style)
+  if (!m) return undefined
+  const px = Number.parseFloat(m[2])
+  if (!Number.isFinite(px)) return undefined
+  return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, px))
+}
 
 /** Keep pasted/edited rich text down to a safe inline subset. */
 export function sanitizeHtml(html: string): string {
@@ -415,8 +445,12 @@ export function sanitizeHtml(html: string): string {
         // No attribute survives — except an anchor's href when it is a web
         // URL (isWebUrl: http/https only, so javascript:/data: never land in
         // a document). target/rel are decided at click time, never stored.
+        // A span's font-size is the second exception: it is re-read as a
+        // number and re-emitted, so nothing but the size survives.
         const href = elChild.tagName === 'A' ? elChild.getAttribute('href') : null
+        const spanPx = elChild.tagName === 'SPAN' ? spanFontSize(elChild) : undefined
         for (const attr of Array.from(elChild.attributes)) elChild.removeAttribute(attr.name)
+        if (spanPx !== undefined) elChild.setAttribute('style', `font-size:${spanPx}px`)
         if (elChild.tagName === 'A') {
           if (isWebUrl(href)) elChild.setAttribute('href', href)
           else { walk(elChild); while (elChild.firstChild) node.insertBefore(elChild.firstChild, elChild); elChild.remove(); continue }

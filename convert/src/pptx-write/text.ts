@@ -145,6 +145,15 @@ export interface RunStyle {
   strike?: boolean
   /** CODE → Courier New, #88's mapping (OOXML has no semantic code run) */
   code?: boolean
+  /**
+   * The run's own size in px, when the markup says so
+   * (`<span style="font-size:104px">`). The reader carries a run's size this
+   * way because the document holds ONE fontSize per element: a stat line is
+   * "18.4" at 286px beside its unit label at 104px, and writing the label back
+   * at the number's size turns a one-line headline into a wrapped one that
+   * lands on the badge below.
+   */
+  fontSize?: number
 }
 
 export interface InlineRun {
@@ -178,7 +187,31 @@ function decodeEntities(s: string): string {
 
 const sameStyle = (a: RunStyle, b: RunStyle): boolean =>
   !a.bold === !b.bold && !a.italic === !b.italic && !a.underline === !b.underline &&
-  !a.strike === !b.strike && !a.code === !b.code
+  !a.strike === !b.strike && !a.code === !b.code &&
+  (a.fontSize ?? 0) === (b.fontSize ?? 0)
+
+/**
+ * The font-size a span tag declares, in px — re-read from the tag's own text,
+ * never trusted: only `font-size: <number>px` counts, the number is clamped
+ * to the same 1..400px the sanitizer allows, and everything else in the
+ * attribute is ignored. Mirrors slides/src/render.ts's spanFontSize, which is
+ * where the value was last validated (this side may read html that never
+ * went through a browser).
+ */
+const SPAN_FONT_SIZE = /style\s*=\s*("|')?([^"']*)\1?/i
+const FONT_SIZE_DECL = /(^|;)\s*font-size\s*:\s*(\d+(?:\.\d+)?)px\s*(;|$)/i
+const FONT_SIZE_MIN = 1
+const FONT_SIZE_MAX = 400
+
+function spanFontSize(tag: string): number | undefined {
+  const attr = SPAN_FONT_SIZE.exec(tag)
+  if (!attr) return undefined
+  const m = FONT_SIZE_DECL.exec(attr[2])
+  if (!m) return undefined
+  const px = Number.parseFloat(m[2])
+  if (!Number.isFinite(px)) return undefined
+  return Math.min(FONT_SIZE_MAX, Math.max(FONT_SIZE_MIN, px))
+}
 
 /**
  * Parse the sanitized inline subset into flat styled runs — #88's richRuns
@@ -243,7 +276,16 @@ export function parseInlineHtml(html: string, trimTrailingBreak = true): InlineR
       case 'U': next.underline = true; break
       case 'S': case 'STRIKE': next.strike = true; break
       case 'CODE': next.code = true; break
-      default: continue // span + unknown: transparent, children pass through
+      case 'SPAN': {
+        // The span is transparent EXCEPT for the one declaration the
+        // sanitizer lets through: its font-size. Re-read here exactly as the
+        // sanitizer re-read it — a number this module can use, never a
+        // declaration it has to trust.
+        const px = spanFontSize(m[0])
+        if (px !== undefined) next.fontSize = px
+        break
+      }
+      default: continue // unknown: transparent, children pass through
     }
     if (closing) { if (stack.length > 1) stack.pop() }
     else stack.push(next)
@@ -363,7 +405,12 @@ export function textSp(el: TextElIn, opts: TextSpOpts): XNode | null {
     // px*75 = px→pt→centipoints; clamped to ST_TextFontSize's legal range
     // (100..400000 = 1pt..4000pt) — a sub-1.34px fontSize would otherwise
     // emit a schema-invalid sz and risk a repair dialog.
-    const attrs: Record<string, string | number> = { sz: clamp(Math.round(el.fontSize * 75), 100, 400000) }
+    // A run that carries its own size (a span) writes THAT size; every other
+    // run writes the element's. This is the write-side half of the round trip:
+    // the reader put the unit label's size on the span, so the label goes
+    // back to .pptx at its own size instead of the headline's.
+    const runPx = style.fontSize ?? el.fontSize
+    const attrs: Record<string, string | number> = { sz: clamp(Math.round(runPx * 75), 100, 400000) }
     if (el.fontWeight >= 600 || style.bold) attrs.b = 1
     if (style.italic) attrs.i = 1
     if (style.underline) attrs.u = 'sng'

@@ -113,6 +113,9 @@ export function loadConfig(env = process.env, opts = {}) {
       thinkingOutline: String(env.WIZDECK_AI_THINKING_OUTLINE || 'off').toLowerCase(),
       thinkingDesign: String(env.WIZDECK_AI_THINKING_DESIGN || 'off').toLowerCase(),
       provider: overrides.aiProvider || null,
+      /* 宿主注入的「逐页模型」：只有第 2 阶段（逐页画版面）用它，规划那一步仍是主模型。
+         没注入时与从前完全一样（逐页模型退化成主模型）。 */
+      designProvider: overrides.aiDesignProvider || null,
       /* 网页配置默认开启；部署方可以用 WIZDECK_AI_WEB_CONFIG=0 关掉，只留环境变量。 */
       webConfig: String(env.WIZDECK_AI_WEB_CONFIG || '') !== '0',
       settingsFile: path.join(dataDir, 'ai-settings.json'),
@@ -135,11 +138,15 @@ export function loadConfig(env = process.env, opts = {}) {
       timeoutMs: num(env.WIZDECK_PY_TIMEOUT_MS, 240_000),
     },
     /* 逐页设计的并发档位（第 2 阶段：模型逐页写合同 SVG）。
-       这一阶段是整条链最慢的地方 —— 每页一次模型调用，实测 100~300 秒；
-       各页之间没有依赖，所以并发是最直接的提速手段。默认 3：再高会让同一个
-       上游端点排队甚至限流（限流会触发重试，反而更慢）。 */
+       这一阶段是整条链最慢的地方 —— 每页一次模型调用，实测 94~230 秒；
+       各页之间没有依赖，所以并发是最直接的提速手段。
+       默认 9：实测同一个端点上并发 1/3/6/9 都能扛住（见 design.mjs 的实测表），
+       并发 9 时 9 页一趟跑完，墙钟从「三趟」降到「一趟」。
+       ★ 实际并发还会被页数夹住（design.mjs 里 min(档位, 页数)），
+         所以 3 页的稿子只会同时跑 3 页，不会白白发 9 个请求。
+       上限 12：再高对同一个 MaaS 端点没有意义（排队与限流反而更慢）。 */
     design: {
-      concurrency: Math.min(8, Math.max(1, num(env.WIZDECK_DESIGN_CONCURRENCY, 3))),
+      concurrency: Math.min(12, Math.max(1, num(env.WIZDECK_DESIGN_CONCURRENCY, 9))),
     },
     /* 测试与宿主可以换掉仓库实现；默认按 dataDir 落文件。 */
     storeFactory: overrides.storeFactory || null,

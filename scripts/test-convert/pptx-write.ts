@@ -76,6 +76,12 @@ function buildDoc(): ExportDoc {
             fontWeight: 400, color: '#5B7C99', align: 'left', valign: 'bottom', lineHeight: 1,
           }),
           el({
+            type: 'text', id: 't3', ...frame(96, 300, 800, 90),
+            html: '18.4<span style="font-size:104px"> 亿人次</span>',
+            fontSize: 286, fontFamily: 'Inter, sans-serif',
+            fontWeight: 400, color: '#1E2A3A', align: 'left', valign: 'top', lineHeight: 1.2,
+          }),
+          el({
             type: 'shape', id: 'grad1', ...frame(700, 200, 300, 200), link: 'https://WizDeck',
             shape: 'rect', fill: '#FF0000', stroke: 'none', strokeWidth: 0, radius: 12,
             fillGradient: { angle: 90, stops: [{ at: 0, color: '#FF0000' }, { at: 1, color: '#0000FF' }] },
@@ -254,6 +260,15 @@ console.log('slide 1 — text, fields, shapes, links')
   const italic = descendants(s1, NS.a, 'r').find((r) => textOf(r) === 'outlook')
   ok(!!italic && attr(kid(italic!, NS.a, 'rPr')!, 'i') === '1', 'inline <i>outlook</i> is an italic run')
   ok(descendants(s1, NS.a, 'r').some((r) => textOf(r).includes('&')), 'entity &amp; decoded into run text')
+  // A run's own size rides along as a span (the reader's way of carrying a
+  // stat line's unit label at its own size). The writer must give it that
+  // size back — 104px → 7800 centipoints — not the element's 286px.
+  const bigRun = descendants(s1, NS.a, 'r').find((r) => textOf(r) === '18.4')
+  const unitRun = descendants(s1, NS.a, 'r').find((r) => textOf(r).includes('亿人次'))
+  ok(!!bigRun && attr(kid(bigRun!, NS.a, 'rPr')!, 'sz') === '21450',
+    'the element-sized run keeps its size (286px → 21450 centipoints)')
+  ok(!!unitRun && attr(kid(unitRun!, NS.a, 'rPr')!, 'sz') === '7800',
+    "the span's run keeps ITS size (104px → 7800 centipoints)")
   const fld = descendants(s1, NS.a, 'fld')
   ok(fld.length === 1 && attr(fld[0], 'type') === 'slidenum' && textOf(fld[0]) === '1',
     '{{page}} is a LIVE slidenum field cached "1"')

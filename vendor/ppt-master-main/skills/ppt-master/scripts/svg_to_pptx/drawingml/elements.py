@@ -76,6 +76,7 @@ from .utils import (
     detect_text_lang, estimate_text_cluster_widths, font_px_to_hpt,
     get_font_advances, primary_font_family,
     resolve_text_run_fonts, split_project_text_clusters,
+    CJK_LATIN_SPACING_EM, count_script_transitions,
     text_has_rtl_characters, text_uses_rtl,
     is_thick_circle_shorthand, parse_project_geometry_length,
     is_canonical_project_geometry_length,
@@ -2197,6 +2198,32 @@ def _run_script_segments(run: dict[str, Any]) -> list[tuple[str, bool]]:
     return [(text, cjk) for text, cjk in segments]
 
 
+def _run_tracking_px(run: dict[str, Any]) -> float:
+    """The run's tracking, never negative.
+
+    Negative tracking is a *tightening*. PowerPoint applies it, LibreOffice
+    applies it between some character pairs only, and a renderer that ignores
+    it leaves the line at its natural width. A frame sized for the tightened
+    line is therefore too narrow for the renderers that do not tighten it: the
+    line wraps inside the frame and its second line spills out onto whatever
+    sits below it (the "pressed text" defect).
+
+    The frame is invisible, so the safe side is the wider one — only positive
+    tracking is added to the advance. Measured 2026-11-04 (LibreOffice render,
+    per-character bboxes): the estimator subtracted the tracking once per
+    *cluster* gap while the renderer subtracted it once per *character* pair,
+    so a run like " 30" (space + two digits, -73px tracking) came out 73px
+    narrower than the rendered line, and the frame wrapped the line.
+    """
+    return max(
+        drawingml_letter_spacing(
+            float(run.get('letter_spacing', 0.0) or 0.0)
+        )
+        / FONT_PX_TO_HUNDREDTHS_PT,
+        0.0,
+    )
+
+
 def _estimate_run_width_with_headroom(run: dict[str, Any]) -> float:
     """Estimate one run with headroom chosen per script segment.
 
@@ -2214,12 +2241,7 @@ def _estimate_run_width_with_headroom(run: dict[str, Any]) -> float:
         False: _is_serif_face(faces['latin']),
         True: _is_serif_face(faces['ea']),
     }
-    letter_spacing_px = (
-        drawingml_letter_spacing(
-            float(run.get('letter_spacing', 0.0) or 0.0)
-        )
-        / FONT_PX_TO_HUNDREDTHS_PT
-    )
+    letter_spacing_px = _run_tracking_px(run)
     width = 0.0
     for text, cjk in segments:
         segment = dict(run, text=text)
@@ -2238,6 +2260,17 @@ def _estimate_run_width_with_headroom(run: dict[str, Any]) -> float:
     # the segment that follows it. Headroom is a safety margin, so the result
     # never falls below the run's raw advance either.
     width += letter_spacing_px * (len(segments) - 1)
+    # The same split drops the renderer's Asian/Western spacing at each script
+    # boundary. That spacing is a real advance, so it is added back unscaled —
+    # a single-line frame that does not carry it is narrower than the rendered
+    # line, and the renderer wraps the line inside it (the second line then
+    # spills out of the frame and lands on whatever sits below).
+    if len(segments) > 1:
+        font_size_px = (
+            font_px_to_hpt(float(run.get('font_size', 16)))
+            / FONT_PX_TO_HUNDREDTHS_PT
+        )
+        width += CJK_LATIN_SPACING_EM * font_size_px * (len(segments) - 1)
     return max(width, _estimate_run_text_width(run))
 
 
@@ -2365,13 +2398,21 @@ def _estimate_run_text_width(run: dict[str, Any]) -> float:
         width if cjk else width * latin_factor
         for cjk, width in zip(cjk_flags, cluster_widths)
     ]
-    letter_spacing_px = (
-        drawingml_letter_spacing(
-            float(run.get('letter_spacing', 0.0) or 0.0)
-        )
-        / FONT_PX_TO_HUNDREDTHS_PT
+    letter_spacing_px = _run_tracking_px(run)
+    # The renderer inserts its Asian/Western spacing where the script changes
+    # inside the run. It is a real advance, not a margin, so it is added
+    # unscaled — a frame that does not carry it is narrower than the rendered
+    # line, and the renderer wraps the line inside it.
+    script_spacing_px = (
+        CJK_LATIN_SPACING_EM
+        * font_size_px
+        * count_script_transitions(clusters)
     )
-    return sum(cluster_widths) + letter_spacing_px * max(len(cluster_widths) - 1, 0)
+    return (
+        sum(cluster_widths)
+        + letter_spacing_px * max(len(cluster_widths) - 1, 0)
+        + script_spacing_px
+    )
 
 
 def validate_text_run_advances(runs: list[dict[str, Any]]) -> None:
@@ -2410,6 +2451,31 @@ def _uppercase_fraction(runs: list[dict[str, Any]]) -> float:
     return upper / cased
 
 
+def _cross_run_script_spacing(runs: list[dict[str, Any]]) -> float:
+    """The renderer's Asian/Western spacing at the script boundaries BETWEEN runs.
+
+    A styled span becomes its own run, so a mixed line like "2 分 15 秒" is four
+    runs and every script change lands on a run boundary — the spacing a run
+    cannot see for itself. The renderer puts the gap next to the character that
+    follows it, so the gap is sized by the run on the right of the boundary.
+    """
+    total = 0.0
+    previous_cjk: bool | None = None
+    for run in runs:
+        clusters = split_project_text_clusters(str(run.get('text', '')))
+        if not clusters:
+            continue
+        first_cjk = any(is_cjk_char(ch) for ch in clusters[0])
+        if previous_cjk is not None and first_cjk != previous_cjk:
+            font_size_px = (
+                font_px_to_hpt(float(run.get('font_size', 16)))
+                / FONT_PX_TO_HUNDREDTHS_PT
+            )
+            total += CJK_LATIN_SPACING_EM * font_size_px
+        previous_cjk = any(is_cjk_char(ch) for ch in clusters[-1])
+    return total
+
+
 def _estimate_text_runs_width(
     runs: list[dict[str, Any]],
     *,
@@ -2438,9 +2504,15 @@ def _estimate_text_runs_width(
             right = max(right, advance)
         return right
     if not include_headroom:
-        return sum(_estimate_run_text_width(run) for run in runs)
+        return (
+            sum(_estimate_run_text_width(run) for run in runs)
+            + _cross_run_script_spacing(runs)
+        )
 
-    return sum(_estimate_run_width_with_headroom(run) for run in runs)
+    return (
+        sum(_estimate_run_width_with_headroom(run) for run in runs)
+        + _cross_run_script_spacing(runs)
+    )
 
 
 def estimate_single_line_text_frame_width(

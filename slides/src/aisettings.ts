@@ -83,6 +83,10 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
       `<label>${escapeHtml(t('模型名'))}` +
         `<input class="ai-model" type="text" spellcheck="false" placeholder="gpt-4o-mini">` +
       `</label>` +
+      `<label>${escapeHtml(t('逐页模型（可留空）'))}` +
+        `<input class="ai-design-model" type="text" spellcheck="false">` +
+        `<span class="ed-aisettings-hint">${escapeHtml(t('只有「逐页画版面」这一步用它；留空就用上面的模型名。画版面是整条链最慢的一段，同一个地址上换个解码更快的模型能快好几倍。'))}</span>` +
+      `</label>` +
       `<label>${escapeHtml(t('API Key'))}` +
         `<input class="ai-key" type="password" autocomplete="new-password" spellcheck="false">` +
         `<span class="ed-aisettings-hint ai-keyhint"></span>` +
@@ -127,6 +131,7 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
   const form = dlg.querySelector<HTMLFormElement>('.ed-aisettings-form')!
   const base = dlg.querySelector<HTMLInputElement>('.ai-base')!
   const model = dlg.querySelector<HTMLInputElement>('.ai-model')!
+  const designModel = dlg.querySelector<HTMLInputElement>('.ai-design-model')!
   const key = dlg.querySelector<HTMLInputElement>('.ai-key')!
   const keyHint = dlg.querySelector<HTMLElement>('.ai-keyhint')!
   const status = dlg.querySelector<HTMLElement>('.ed-aisettings-state')!
@@ -185,12 +190,13 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
   }
 
   const sourceText = (s: AiSettingsState): string => {
+    const design = s.designModel ? ` · ${t('逐页用')} ${s.designModel}` : ''
     if (s.source === 'host') return t('当前：宿主注入的模型（网页不可改）')
     if (s.source === 'web') {
       const when = s.updatedAt ? ` · ${new Date(s.updatedAt).toLocaleString()}` : ''
-      return `${t('当前：网页保存的配置')}${s.model ? ` · ${s.model}` : ''}${when}`
+      return `${t('当前：网页保存的配置')}${s.model ? ` · ${s.model}` : ''}${design}${when}`
     }
-    if (s.source === 'env') return `${t('当前：服务端环境变量')}${s.model ? ` · ${s.model}` : ''}`
+    if (s.source === 'env') return `${t('当前：服务端环境变量')}${s.model ? ` · ${s.model}` : ''}${design}`
     return t('当前：未配置模型')
   }
 
@@ -199,6 +205,7 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
     status.classList.toggle('is-warn', !state.configured)
     base.value = state.baseUrl || ''
     model.value = state.model || ''
+    designModel.value = state.designModel || ''
     key.value = ''
     key.placeholder = state.keySet ? t('已保存，留空则不修改') : t('sk-…')
     keyHint.textContent = state.keySet
@@ -206,7 +213,7 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
       : t('密钥不会写进浏览器存储；保存后只保留在服务端。')
     clearBtn.style.display = state.source === 'web' ? '' : 'none'
     const locked = !state.canConfigure
-    for (const el of [base, model, key, saveBtn, testBtn, clearBtn]) {
+    for (const el of [base, model, designModel, key, saveBtn, testBtn, clearBtn]) {
       ;(el as HTMLInputElement | HTMLButtonElement).disabled = locked || busy
     }
     if (locked) {
@@ -217,6 +224,8 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
   const read = () => ({
     baseUrl: base.value.trim(),
     model: model.value.trim(),
+    /* 逐页模型：空串就是「用主模型」（服务端据此清掉已保存的那一份）。 */
+    designModel: designModel.value.trim(),
     apiKey: key.value.trim(),
   })
 
@@ -336,7 +345,8 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
     void (async () => {
       try {
         const r = await testAiConnection(input)
-        setMsg(t('连接成功：{model} · {ms} ms', { model: r.model || input.model, ms: String(r.ms) }), 'ok')
+        const designNote = r.design ? ` · ${t('逐页模型')} ${r.design.model} ${r.design.ms} ms` : ''
+        setMsg(t('连接成功：{model} · {ms} ms', { model: r.model || input.model, ms: String(r.ms) }) + designNote, 'ok')
       } catch (err) {
         setMsg((err as Error).message || String(err), 'err')
       } finally {
@@ -427,7 +437,7 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); finish(null) })
   dlg.addEventListener('click', (e) => { if (e.target === dlg) finish(null) })
 
-  for (const el of [base, model, key]) {
+  for (const el of [base, model, designModel, key]) {
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault()

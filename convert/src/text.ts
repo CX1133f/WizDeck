@@ -13,6 +13,14 @@
 // not after whichever run came first — and the report says so once per
 // element ('run-formatting-flattened'), which is the honest half of the deal.
 //
+// The ONE exception is SIZE, which now rides along as a validated inline span
+// (<span style="font-size:104px">): a stat line is one paragraph with two
+// runs — "18.4" at 286px, its unit label at 104px — and flattening the label
+// up to the number's size makes the line three times wider than its box. The
+// editor then wraps it and the second line lands on the badge below: the deck
+// looks broken in the editor while the .pptx it came from is fine. Colour and
+// family still flatten; the report now says so.
+//
 // Bullets flatten the same way: no UL/LI survives the sanitizer, so buChar
 // becomes a literal glyph + NBSP baked into the line, buAutoNum is numbered
 // HERE, at convert time, and frozen ('auto-number-frozen' — renumbering will
@@ -428,18 +436,29 @@ export function textFrom(sp: XElem, ctx: InheritCtx, deps: TextDeps): OutText | 
   }
   if (!dom) return undefined // unreachable given total > 0; satisfies narrowing
 
+  /* The SIZE of a run survives as markup; the COLOUR and the FAMILY do not.
+     A stat line is the case that matters: "18.4" set at 286px next to its
+     unit label at 104px is one paragraph with two runs, and flattening the
+     label up to 286px makes the line three times wider than its box — the
+     editor then wraps it and the second line lands on the badge below. The
+     size therefore rides along as a validated inline span (the one style
+     declaration the sanitizer lets through); colour and family still
+     flatten to the dominant run, and THAT is what the report says. */
+  const sizePx = (sizePt: number): number => round2(sizePt * (4 / 3) * fontScale)
+  const domPx = sizePx(dom.sizePt)
+
   let flattened = false
   for (const p of paras) for (const piece of p.pieces) {
     if (piece.chars === 0) continue
     // bold/italic/underline/strike survive as tags — only the properties the
     // sanitizer cannot carry count as loss, plus the one inexpressible bold
     // case (a lighter run inside a bold-dominant element).
-    if (piece.sizePt !== dom.sizePt || piece.color !== dom.color || piece.family !== dom.family
+    if (piece.color !== dom.color || piece.family !== dom.family
       || (dom.bold && !piece.bold)) flattened = true
   }
   if (flattened) {
     ctx.report.add('approximated', 'run-formatting-flattened', where,
-      'runs disagree on size/colour/family; the element carries the dominant run (by character count) and the rest adopt its styling')
+      'runs disagree on colour/family; the element carries the dominant run (by character count) and the rest adopt its styling')
   }
 
   let domPara = paras[0]
@@ -457,14 +476,41 @@ export function textFrom(sp: XElem, ctx: InheritCtx, deps: TextDeps): OutText | 
   const elementBold = dom.bold
   const html = paras.map((p) => {
     let out = p.prefix
+    // Consecutive runs of the SAME non-dominant size share one span: the
+    // unit label of a stat line is often two runs (a space + the word), and
+    // two spans would read as two separate thoughts in the markup.
+    let openSize: number | undefined
+    const closeSpan = () => {
+      if (openSize !== undefined) { out += '</span>'; openSize = undefined }
+    }
     for (const piece of p.pieces) {
       let h = piece.html
       if (piece.strike) h = `<s>${h}</s>`
       if (piece.underline) h = `<u>${h}</u>`
       if (piece.italic) h = `<i>${h}</i>`
       if (piece.bold && !elementBold && piece.chars > 0) h = `<b>${h}</b>`
-      out += h
+      // A run whose size differs from the element's own size carries it as a
+      // span. The OUTERMOST position is deliberate: the size then applies to
+      // the whole styled chunk, and the writer's style stack reads it before
+      // the bold/italic flags, so a small bold unit stays small AND bold.
+      if (piece.chars > 0) {
+        const piecePx = sizePx(piece.sizePt)
+        if (piecePx === domPx) {
+          closeSpan()
+          out += h
+        } else if (openSize === piecePx) {
+          out += h
+        } else {
+          closeSpan()
+          out += `<span style="font-size:${piecePx}px">${h}`
+          openSize = piecePx
+        }
+      } else {
+        closeSpan()
+        out += h
+      }
     }
+    closeSpan()
     return out
   }).join('<br>')
 
@@ -506,7 +552,7 @@ export function textFrom(sp: XElem, ctx: InheritCtx, deps: TextDeps): OutText | 
     rotation: frame.rotation,
     opacity: 1,
     html,
-    fontSize: round2(dom.sizePt * (4 / 3) * fontScale),
+    fontSize: domPx,
     fontFamily,
     fontWeight: elementBold ? 700 : 400,
     color: dom.color,

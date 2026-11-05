@@ -1,7 +1,7 @@
 {
   "name": "wizdeck",
   "private": true,
-  "version": "1.2.2",
+  "version": "1.2.3",
   "license": "MIT",
   "description": "WizDeck —— 前后端一体的演示引擎：输入材料自动总结成稿，原生编辑，导出原生 PPTX",
   "type": "module",

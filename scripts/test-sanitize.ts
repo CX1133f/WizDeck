@@ -8,6 +8,9 @@
 //     --platform=node --format=esm --outfile="$TMPDIR/test-sanitize.mjs" \
 //     && node "$TMPDIR/test-sanitize.mjs"
 //
+// (On Windows the wrapper is `esbuild.cmd`; the rig itself bundles its browser
+// probe through esbuild's LIBRARY, so no platform wrapper is needed there.)
+//
 // (Bundled, not run directly: render.ts imports './model' extensionless, the
 // same reason the spaces undo rig is bundled in CI. Source paths below are
 // therefore resolved from the REPO ROOT — import.meta.url would point at the
@@ -53,7 +56,8 @@
 // skips; the node half still fails on every one of the six bypasses, because
 // every one of them is a question about the policy.
 
-import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -85,6 +89,37 @@ const repoFile = (rel: string): string => {
   const file = path.resolve(rel)
   if (!fs.existsSync(file)) throw new Error(`run this rig from the repo root — ${rel} not found`)
   return file
+}
+
+/**
+ * esbuild, called as a library rather than as a process.
+ *
+ * slides/node_modules/.bin ships three wrappers for one binary — `esbuild` (a
+ * POSIX shell script), `esbuild.cmd` (a batch file) and `esbuild.ps1` — and
+ * none of them is something Windows can start through execFileSync: a batch
+ * file needs a shell (Node refuses .bat/.cmd outright since 18.20), and the
+ * POSIX script has no interpreter there. The library all three wrap is one
+ * require away, is platform-independent, and spawns nothing at all.
+ *
+ * The require is anchored on slides/package.json rather than on this file,
+ * because the rig runs from a bundle in a temp directory and would otherwise
+ * look for esbuild next to the bundle.
+ */
+const esbuildBuild = (entry: string, outfile: string): void => {
+  const req = createRequire(repoFile('slides/package.json'))
+  const esbuild = req('esbuild') as { buildSync: (o: Record<string, unknown>) => void }
+  try {
+    esbuild.buildSync({
+      entryPoints: [entry],
+      bundle: true,
+      format: 'esm',
+      platform: 'browser',
+      outfile,
+      logLevel: 'error',
+    })
+  } catch (e) {
+    throw new Error('esbuild could not bundle the browser probe: ' + String((e as Error)?.message ?? e))
+  }
 }
 
 // --- 1. the svg policy -------------------------------------------------------
@@ -467,6 +502,31 @@ if (location.pathname === '/meta.html') {
     // away and it reports nothing (the same trap the click loop below avoids).
     // The handler cannot survive without the attribute, which is asserted.
     check('3b — no handler attribute survives on the surviving anchor', !linked.includes('onclick') && !linked.includes('__pwn(31)'))
+
+    // --- 3c. the one declaration a span may carry ----------------------------
+    //
+    // The reader carries a RUN's size as a span (a stat line is "18.4" at
+    // 286px beside its unit label at 104px; without the span the editor
+    // draws the label at 286px, wraps the line and drops it on the badge
+    // below — the deck looks broken in the editor while the .pptx it came
+    // from is fine). So the sanitizer lets the font-size through — and NOTHING
+    // else: the value is re-read as a number and re-emitted, so a pasted
+    // deck cannot smuggle a colour, a url() or an expression through it.
+    const sized = sanitizeHtml('18.4<span style="font-size:104px"> 亿人次</span>')
+    check('3c — a span keeps its font-size', sized.includes('font-size:104px'))
+    check('3c — nothing but the size survives in the style attribute',
+      !/style="[^"]*(color|background|url|expression)/i.test(sized))
+    check('3c — an absurd font-size is clamped',
+      sanitizeHtml('<span style="font-size:9999px">x</span>').includes('font-size:400px'))
+    check('3c — a zero font-size is clamped up',
+      sanitizeHtml('<span style="font-size:0px">x</span>').includes('font-size:1px'))
+    check('3c — a span with no font-size carries no style at all',
+      !sanitizeHtml('<span style="color:red">x</span>').includes('style='))
+    const hostileSize = sanitizeHtml('<span style="font-size:12px;background:url(javascript:1)">x</span>')
+    check('3c — a font-size beside something else keeps only the font-size',
+      hostileSize.includes('font-size:12px') && !hostileSize.includes('javascript'))
+    check('3c — the exception is a span, not any tag',
+      !sanitizeHtml('<b style="font-size:12px">x</b>').includes('style='))
 
     // --- 3c. nested markup is walked like top-level markup -----------------
     // An allowed tag inside a tag the walk does not know, at any depth, is
@@ -875,9 +935,7 @@ async function runBrowserSection(chrome: string) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wizdeck-sanitize-'))
   const entry = path.join(tmp, 'probe.ts')
   fs.writeFileSync(entry, probeSource(repoFile('slides/src/render.ts'), repoFile('slides/src/model.ts'), repoFile('slides/src/editor/paste.ts')))
-  execFileSync(repoFile('slides/node_modules/.bin/esbuild'), [
-    entry, '--bundle', '--format=esm', '--outfile=' + path.join(tmp, 'probe.js'),
-  ], { stdio: 'pipe' })
+  esbuildBuild(entry, path.join(tmp, 'probe.js'))
   const bundle = fs.readFileSync(path.join(tmp, 'probe.js'), 'utf8')
 
   // Written by concatenation: never a literal script-close in a source file

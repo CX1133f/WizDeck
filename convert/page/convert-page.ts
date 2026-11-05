@@ -152,7 +152,7 @@ const PLAIN: Record<string, string> = {
   'text-needs-refit': 'Some text boxes may need resizing, because this device’s fonts differ slightly from the original’s.',
   'font-substituted': 'Some fonts were not included in the file, so a similar font is used instead.',
   'paragraph-spacing-dropped': 'Extra space between paragraphs is not kept.',
-  'run-formatting-flattened': 'Mixed formatting inside a text box (different colours or sizes) is simplified.',
+  'run-formatting-flattened': 'Mixed formatting inside a text box (different colours or fonts) is simplified.',
   'bullet-flattened': 'Bullet styles are simplified.',
   'auto-number-frozen': 'Numbered lists keep their numbers, but no longer renumber automatically.',
   'field-frozen': 'Slide numbers and dates are kept as plain text.',

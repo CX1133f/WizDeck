@@ -18,7 +18,10 @@ if str(SCRIPTS_DIR) not in sys.path:
 from svg_to_pptx.drawingml.elements import (  # noqa: E402
     estimate_single_line_text_frame_width,
 )
-from svg_to_pptx.drawingml.utils import estimate_text_cluster_widths  # noqa: E402
+from svg_to_pptx.drawingml.utils import (  # noqa: E402
+    CJK_LATIN_SPACING_EM,
+    estimate_text_cluster_widths,
+)
 from text_measure import (  # noqa: E402
     _CLOSING_PUNCTUATION,
     _OPENING_PUNCTUATION,
@@ -179,10 +182,11 @@ class TextMeasureTests(unittest.TestCase):
     def test_mixed_cjk_and_latin_uses_separate_advances(self) -> None:
         for weight, latin in (('normal', 0.667 + 0.2222), ('bold', 0.7222 + 0.2778)):
             with self.subTest(weight=weight):
+                # 中|A|文|i —— 三个中西文边界，每个边界带一段自动间距。
                 self.assertAlmostEqual(
                     measure_text('中A文i', size=20, family='Arial', weight=weight,
                                  include_headroom=False),
-                    (2 + latin) * 20,
+                    (2 + latin) * 20 + 3 * CJK_LATIN_SPACING_EM * 20,
                 )
 
     def test_missing_glyph_falls_back_for_its_cluster_only(self) -> None:
@@ -213,7 +217,7 @@ class TextMeasureTests(unittest.TestCase):
                 self.assertAlmostEqual(
                     measure_text(text, size=20, family='Arial', weight=weight,
                                  letter_spacing=2, include_headroom=False),
-                    sum(crude) + 2 * (len(crude) - 1),
+                    sum(crude) + 2 * (len(crude) - 1) + CJK_LATIN_SPACING_EM * 20,
                 )
 
     def test_accented_letters_outside_the_table_advance_like_their_base(self) -> None:
@@ -345,8 +349,9 @@ class TextMeasureTests(unittest.TestCase):
         cjk_raw = measure_text('中' * 10, size=20, family='Arial Black', include_headroom=False)
         latin_raw = measure_text('AI', size=20, family='Arial Black', include_headroom=False)
 
-        # CJK clusters draw with the ``ea`` face, so only ``AI`` widens.
-        self.assertAlmostEqual(raw, cjk_raw + latin_raw)
+        # CJK clusters draw with the ``ea`` face, so only ``AI`` widens. The
+        # 中|AI boundary also carries the renderer's Asian/Western spacing.
+        self.assertAlmostEqual(raw, cjk_raw + latin_raw + CJK_LATIN_SPACING_EM * 20)
         self.assertAlmostEqual(cjk_raw, measure_text('中' * 10, size=20, family='Arial',
                                                      include_headroom=False))
         self.assertGreaterEqual(measure_text(text, size=20, family='Arial Black'), raw)

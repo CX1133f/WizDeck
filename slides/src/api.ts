@@ -329,6 +329,8 @@ export interface AiSettingsState {
   source: AiConfigSource
   baseUrl: string
   model: string
+  /** 「逐页画版面」那一步用的模型名；留空 = 用主模型 */
+  designModel?: string
   keySet: boolean
   updatedAt?: string
   canConfigure: boolean
@@ -339,6 +341,8 @@ export interface AiSettingsState {
 export interface AiSettingsInput {
   baseUrl: string
   model: string
+  /** 逐页模型：留空 = 用主模型（不传这一项则沿用服务端已保存的那一份） */
+  designModel?: string
   /** 留空 = 沿用服务端已保存 / 环境变量里的密钥 */
   apiKey?: string
 }
@@ -349,6 +353,8 @@ export interface AiConnectionTest {
   host: string
   reply: string
   ms: number
+  /** 逐页模型也测了才有这一段（没配逐页模型时没有） */
+  design?: { ok: boolean; model: string; ms: number }
 }
 
 interface AiSettingsPayload {

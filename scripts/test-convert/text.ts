@@ -145,6 +145,43 @@ const has = (r: ReturnType<Report['build']>, code: string): boolean =>
     'negative control: identically-styled runs do NOT report flattening')
 }
 
+// ------------------------------------------- a run's own size rides along
+//
+// The stat line: "18.4" at 286px beside its unit label at 104px. ONE
+// paragraph, two sizes. Flattening the label up to the number's size makes
+// the line three times wider than its box — the editor wraps it and the
+// second line lands on the badge below, so the deck looks broken in the
+// editor while the .pptx it came from is fine. The size therefore rides
+// along as a validated span, and the writer reads it back.
+{
+  const sp = makeSp(`<p:txBody><a:bodyPr/><a:lstStyle/>
+    <a:p>
+      <a:r><a:rPr sz="21450"/><a:t>18.4</a:t></a:r>
+      <a:r><a:rPr sz="7800"/><a:t> </a:t></a:r>
+      <a:r><a:rPr sz="7800"/><a:t>亿人次</a:t></a:r>
+    </a:p>
+  </p:txBody>`)
+  const { out, report } = run(sp)
+  ok(out !== undefined && out.fontSize === 286,
+    'the element takes the dominant run size (214.5pt → 286px)')
+  ok(out !== undefined && out.html === '18.4<span style="font-size:104px"> 亿人次</span>',
+    'the smaller run carries its own size as a span (78pt → 104px)')
+  ok(!has(report, 'run-formatting-flattened'),
+    'a size difference alone is NOT flattening any more (the size is carried)')
+
+  // NEGATIVE control: the dominant run itself never gets a span, and a
+  // paragraph whose runs agree on size is left alone.
+  const same = makeSp(`<p:txBody><a:bodyPr/><a:lstStyle/>
+    <a:p>
+      <a:r><a:rPr sz="1800"/><a:t>one size </a:t></a:r>
+      <a:r><a:rPr sz="1800"/><a:t>for both</a:t></a:r>
+    </a:p>
+  </p:txBody>`)
+  const r2 = run(same)
+  ok(r2.out !== undefined && r2.out.html === 'one size for both',
+    'runs that agree on size produce plain text')
+}
+
 // ------------------------------------------------------------------ bullets
 {
   const sp = makeSp(`<p:txBody><a:bodyPr/><a:lstStyle/>

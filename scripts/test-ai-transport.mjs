@@ -18,8 +18,10 @@
    用法：node scripts/test-ai-transport.mjs
    ========================================================================== */
 import { startServer } from './lib/server.mjs'
-import { startFakeAi } from './lib/fake-ai.mjs'
-import { resolveProvider } from '../server/core/ai.mjs'
+import { startFakeAi, PLAN_REPLY } from './lib/fake-ai.mjs'
+import { resolveProvider, repairJson } from '../server/core/ai.mjs'
+import { loadConfig } from '../server/config.mjs'
+import { ROOT } from './lib/server.mjs'
 import { classifyNetworkError } from '../server/core/ai-net.mjs'
 
 let pass = 0
@@ -114,10 +116,49 @@ try {
   /* 熔断的界：并发下它只能拦住**还没派发**的页 —— 在途的那几页跑完才算完。
      派发上限是「并发档位 + 1」页（先失败的那个工人在熔断前又领了一页），
      每页最多 3 次传输重试（1 次 + 2 次退避重试）。
-     这份大纲 8 页：熔断生效时最多 4 页 × 3 = 12 次；熔断没生效是 8 × 3 = 24 次。
+     ★ 这个界**跟着并发档位走**：档位是配置项（默认 6），写死一个数会在
+       调档位时变成假失败 —— 所以这里从配置里读，而不是拍一个数。
      ★ 墙钟并没有变长：那几页是**同时**跑的，用户等的时间与串行版一样多。 */
-  const maxCalls = 12
-  check('连续调不通时没有把每一页都磨一遍', svgCalls > 0 && svgCalls <= maxCalls, `画页调用 ${svgCalls} 次`)
+  const concurrencyHere = loadConfig({}, { root: ROOT }).design.concurrency
+  const maxCalls = (concurrencyHere + 1) * 3
+  check('连续调不通时没有把每一页都磨一遍', svgCalls > 0 && svgCalls <= maxCalls,
+    `画页调用 ${svgCalls} 次（并发档位 ${concurrencyHere} → 上界 ${maxCalls}）`)
+
+  /* ── 4. 模型写坏的 JSON：就地修好，别为一次括号笔滑重问一遍 ─────────────
+     实测：一份 9 页的计划里，`layout` 对象后面多了一个 `]`，解析失败 ——
+     宿主的唯一补救是**整份重问**，而那一次就是两百多秒（规划从 200 秒变 400 秒）。
+     能修回来的坏 JSON 不该付这个钱。 */
+  console.log('\n— 写坏的 JSON 就地修好（省一次两百秒的重问）—')
+  {
+    /* 单元层：模型常见的那几种手滑。 */
+    const fixed = (t) => repairJson(t)
+    const parse = (t) => { try { return JSON.parse(fixed(t)) } catch { return null } }
+    check('多一个 ]：修回来', parse('{"a":{"b":[1,2]}]}')?.a?.b?.length === 2)
+    check('少一个 ]：修回来', parse('{"a":[1,2}')?.a?.length === 2)
+    check('尾逗号：修回来', parse('{"a":1,}')?.a === 1)
+    check('字符串里的裸换行：修回来', String(parse('{"a":"第一行\n第二行"}')?.a || '').includes('第一行'))
+    check('字符串里没转义的引号：修回来', String(parse('{"a":"他说"好"了"}')?.a || '').includes('好'))
+    check('空值：补成 null', parse('{"a":,"b":2}')?.b === 2)
+    check('本来就好的 JSON 不受影响', parse('{"a":[1,{"b":"c"}]}')?.a?.[1]?.b === 'c')
+    check('完全不是 JSON 的老实修不了', repairJson('这不是 JSON') === null)
+
+    /* 集成层：上游真的吐一份带多余括号的计划 → 稿子照样出得来，且只被问了一次。 */
+    const brokenPlan = JSON.stringify(PLAN_REPLY).replace('"mode":"pyramid"', '"mode":"pyramid"]')
+    const aiBroken = await startFakeAi({ plan: brokenPlan })
+    cleanups.push(() => aiBroken.stop())
+    const srvBroken = await startServer({ env: {
+      WIZDECK_AI_BASE_URL: aiBroken.url, WIZDECK_AI_API_KEY: 'sk-fake-broken', WIZDECK_AI_MODEL: MODEL,
+    } })
+    cleanups.push(() => srvBroken.stop())
+    const bo = await post(`${srvBroken.url}/api/v1/outlines`, { topic: '季度回顾', pages: 3 })
+    check('规划阶段：写坏的 JSON 被就地修好，大纲照样出得来',
+      bo.status === 200 && bo.json && bo.json.ok === true, `${bo.status} ${JSON.stringify(bo.json && bo.json.error)}`)
+    check('而且没有为此重问一遍（上游只被调了一次）',
+      aiBroken.calls.length === 1, `上游被调 ${aiBroken.calls.length} 次`)
+    check('修出来的内容是对的（页数与标题没被改坏）',
+      bo.json && Array.isArray(bo.json.outline) && bo.json.outline.length >= 3 && !!bo.json.outline[0].title,
+      JSON.stringify(bo.json && bo.json.outline && bo.json.outline[0]))
+  }
 } catch (e) {
   failures.push(`脚本异常：${e && e.message ? e.message : e}`)
   console.log('  ✗ FAIL  脚本异常 — ' + (e && e.stack ? e.stack : e))

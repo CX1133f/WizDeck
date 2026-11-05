@@ -3783,6 +3783,36 @@ def _estimate_character_width(ch: str, font_size: float) -> float:
     return font_size * 0.55
 
 
+# 中西文之间的自动间距。
+#
+# 渲染器（PowerPoint 的「按中文习惯控制西文与中文之间的间距」默认开启，
+# LibreOffice 同）在**汉字与西文相邻**的地方插入一小段额外间距。宽度估算
+# 不计这一项，盒子就比实际渲染窄，于是渲染器（忽略 wrap="none" 的那些，
+# 例如 LibreOffice）只好在盒子里折行，第二行溢出盒底压住下一段文字。
+#
+# 实测（2026-11-04，LibreOffice 渲染 1920x1080 画布，逐字符量 bbox）：
+#   「2分15秒」@104px —— 「2|分」「分|1」两个边界各多出 24.94px = 0.24em；
+#   「主线 01 · 运力」@26px —— 折行处同样多出约 8.3px = 0.32em。
+# 取 0.25em：覆盖实测下限，且不会把盒子撑得离谱。
+CJK_LATIN_SPACING_EM = 0.25
+
+
+def count_script_transitions(clusters: list[str]) -> int:
+    """Count the CJK<->non-CJK boundaries between adjacent clusters.
+
+    A cluster is one grapheme cluster; the renderer inserts its Asian/Western
+    spacing where the script changes from one cluster to the next.
+    """
+    count = 0
+    previous_cjk: bool | None = None
+    for cluster in clusters:
+        cjk = any(is_cjk_char(ch) for ch in cluster)
+        if previous_cjk is not None and cjk != previous_cjk:
+            count += 1
+        previous_cjk = cjk
+    return count
+
+
 def _estimate_grapheme_width(cluster: str, font_size: float) -> float:
     bases = [
         ch for ch in cluster

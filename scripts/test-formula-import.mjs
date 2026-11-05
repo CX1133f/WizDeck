@@ -64,7 +64,14 @@ try {
   const inline = htmls.find((h) => h.includes('$') && !h.includes('$$'))
   check('行内公式在文本里', !!inline, htmls.join(' | '))
   check('行内 LaTeX 正确', !!inline && inline.includes(EXPECTED.inline), inline || '(没有)')
-  check('行内公式夹在句子里', !!inline && /当\s*\$/.test(inline) && /\$\s*时成立/.test(inline), inline || '(没有)')
+  // The paragraph's text runs carry their OWN size (24pt = 32px in the fixture)
+// while the formula inherits the default — so the text around the formula
+// arrives as a span. The adjacency check reads the TEXT (tags stripped), and a
+// separate assertion pins the size, so a flattening regression cannot pass by
+// "the markup moved".
+const plain = (h) => String(h || '').replace(/<[^>]*>/g, '')
+check('行内公式夹在句子里', !!inline && /当\s*\$/.test(plain(inline)) && /\$\s*时成立/.test(plain(inline)), inline || '(没有)')
+check('公式两侧的文字保住了自己的字号（24pt = 32px）', !!inline && /font-size:32px/.test(inline), inline || '(没有)')
   check('Fallback 的文字没有混进来', !htmls.some((h) => h.includes('E2=mc2')), htmls.join(' | '))
 
   /* The paragraph-level mc carrier: the Choice holds the equation, the

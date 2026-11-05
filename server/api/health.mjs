@@ -26,6 +26,9 @@ export function healthHandler(ctx) {
       : await ctx.getConvert()
     const convertOk = skipConvert ? true : !!convert.ok
     const ai = pipeline.info()
+    /* 逐页画版面那一步用的模型（配了「逐页模型」时与主模型不是同一个）。
+       空 = 用主模型。运维看这一眼就知道版面是谁画的。 */
+    const designAi = typeof pipeline.designInfo === 'function' ? pipeline.designInfo() : ai
     /* 配图的事实只有一份：core/image-settings.mjs（网页配置 > 环境变量，且已
        apply() 进进程环境）。以前这里写死 true，等于对前端谎报能力。 */
     const images = ctx.imageSettings.capability()
@@ -41,7 +44,11 @@ export function healthHandler(ctx) {
       pid: process.pid,
       startedAt,
       uptimeMs: Date.now() - Date.parse(startedAt),
-      ai: { ok: ai.ok, host: ai.host, model: ai.model, reason: ai.reason, source: ai.source || 'env' },
+      ai: {
+        ok: ai.ok, host: ai.host, model: ai.model, reason: ai.reason, source: ai.source || 'env',
+        /* 逐页模型：留空 = 用主模型（与 model 相同就不重复报）。 */
+        designModel: (designAi && designAi.model && designAi.model !== ai.model) ? designAi.model : '',
+      },
       python: {
         ok: !!python.ok,
         version: python.version || '',

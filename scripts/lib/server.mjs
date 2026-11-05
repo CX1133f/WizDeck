@@ -43,7 +43,7 @@ export async function startServer(opts = {}) {
     ...(opts.env || {}),
   }
   /* 测试永远不读开发机的真实模型配置：调用方要测模型就必须显式给。 */
-  for (const k of ['WIZDECK_AI_BASE_URL', 'WIZDECK_AI_API_KEY', 'WIZDECK_AI_MODEL', 'WIZDECK_API_TOKEN']) {
+  for (const k of ['WIZDECK_AI_BASE_URL', 'WIZDECK_AI_API_KEY', 'WIZDECK_AI_MODEL', 'WIZDECK_AI_DESIGN_MODEL', 'WIZDECK_API_TOKEN']) {
     if (!(opts.env && k in opts.env)) delete env[k]
   }
 

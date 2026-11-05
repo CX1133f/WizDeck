@@ -563,6 +563,41 @@ try {
   check('改模型名时留空密钥可以沿用旧密钥', patched.status === 200 && patched.json.settings.keySet === true,
     `${patched.status} ${patched.text.slice(0, 200)}`)
 
+  /* ── 逐页模型：网页配置里多一个字段，留空 = 用主模型 ──────────────────
+     为什么要有它：画版面是整条链最慢的一段（每页一次模型调用，实测 71~407 秒），
+     同一个端点上换个解码更快的模型能快好几倍（实测 18~36 秒）。规划与画版面对
+     模型的要求本来就不一样，所以给了部署方一个分开填的口子。 */
+  const FAST = 'fast-page-model'
+  const withDesign = await api(bare.url, '/settings/ai', {
+    method: 'PUT', body: { baseUrl: ai.url, model: MODEL, designModel: FAST },
+  })
+  check('逐页模型保存成功', withDesign.status === 200 && withDesign.json.settings.designModel === FAST,
+    `${withDesign.status} ${withDesign.text.slice(0, 200)}`)
+  const designReadBack = await api(bare.url, '/settings/ai')
+  check('重新读取时逐页模型还在', designReadBack.json.settings.designModel === FAST,
+    designReadBack.text.slice(0, 200))
+  /* 只改主模型时**不该**把逐页模型顺手清掉（别的客户端只改主模型是常事）。 */
+  const onlyModel = await api(bare.url, '/settings/ai', {
+    method: 'PUT', body: { baseUrl: ai.url, model: MODEL },
+  })
+  check('只改主模型时逐页模型不被清掉',
+    onlyModel.status === 200 && onlyModel.json.settings.designModel === FAST,
+    `${onlyModel.status} ${onlyModel.text.slice(0, 200)}`)
+  /* 传空串 = 明确要清掉（回到「用主模型」）。 */
+  const clearedDesign = await api(bare.url, '/settings/ai', {
+    method: 'PUT', body: { baseUrl: ai.url, model: MODEL, designModel: '' },
+  })
+  check('传空串可以清掉逐页模型',
+    clearedDesign.status === 200 && (clearedDesign.json.settings.designModel || '') === '',
+    `${clearedDesign.status} ${clearedDesign.text.slice(0, 200)}`)
+  /* 测试连接时逐页模型也测一遍 —— 它错了要等到生成整稿时才发现就太晚了。 */
+  const designTest = await api(bare.url, '/settings/ai/test', {
+    method: 'POST', body: { baseUrl: ai.url, model: MODEL, designModel: FAST },
+  })
+  check('测试连接也测逐页模型',
+    designTest.status === 200 && designTest.json.test.design && designTest.json.test.design.model === FAST,
+    `${designTest.status} ${designTest.text.slice(0, 200)}`)
+
   /* 落盘要能扛过一次重启：新进程从同一个 dataDir 读到网页配置。 */
   const restarted = await startServer({ dataDir: bare.dataDir })
   cleanups.push(() => restarted.stop())

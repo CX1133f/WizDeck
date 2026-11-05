@@ -148,7 +148,15 @@ export interface ShadowSpec {
 
 export interface TextElement extends ElementBase {
   type: 'text'
-  /** Rich text as sanitized inline HTML (b/i/u/br/span only). */
+  /**
+   * Rich text as sanitized inline HTML (b/i/u/br/span only).
+   *
+   * A `<span>` may carry ONE declaration: `font-size`. It is how a RUN's size
+   * survives the trip out of a .pptx (a stat line is "18.4" at 286px beside its
+   * unit label at 104px — one element, one fontSize, so the label's own size
+   * has to ride along as markup). render.ts re-reads the value as a number and
+   * re-emits it (clamped 1..400px); every other attribute is stripped.
+   */
   html: string
   fontSize: number
   fontFamily: string

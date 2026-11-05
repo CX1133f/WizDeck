@@ -211,6 +211,11 @@ export function strategistSystemPrompt(ctx) {
       imagePlanningHint(),
     ] : []),
     `## 输出`,
+    /* 不配图时明说别写 images：模型照骨架写，骨架里没有这个键它就不会写。
+       那段文字是白写的 —— 这一稿一张图都不取，而规划这一步是纯粹按输出量计时的。 */
+    ...(ctx.images ? [] : [
+      `本次**不配图**：不要写 images 字段，也不要写图的描述。`,
+    ]),
     `只输出一个 JSON 对象，不要 markdown 围栏，不要解释文字。结构：`,
     `{`,
     `  "project_name": "整份演示的标题",`,
@@ -234,10 +239,18 @@ export function strategistSystemPrompt(ctx) {
        里写，但骨架里没有这个键时，模型只会照骨架输出 —— 字段在教、在骨架外，
        规划器就一张图都不提（实测：骨架里没有 images 时，整份计划零图片请求，
        取图这一环根本不会发生）。骨架里其它字段给的是**有值的例子**
-       （content 两条、icons 一个），images 也照这个风格给一条例子。 */
-    `      "images": [{ "filename": "cover.png", "purpose": "封面主视觉", "via": "ai",`,
-    `                   "prompt": "一句话描述这张图", "aspect_ratio": "16:9",`,
-    `                   "crop": "adaptive", "pattern": "P1 单视觉" }],`,
+       （content 两条、icons 一个），images 也照这个风格给一条例子。
+
+       ★ 反过来也一样：**不配图时骨架里就不该有 images**。模型照骨架写，
+       于是它会顺手给封面、章节页各编一段图prompt —— 那是白写的：这一稿
+       一张图都不会取，而这段文字要占模型的输出 token（实测一份 9 页的计划里，
+       images 字段占掉 208~600 字符，规划这一步是纯粹按输出量计时的）。
+       不配图就明说「不要写 images」，别让它猜。 */
+    ...(ctx.images ? [
+      `      "images": [{ "filename": "cover.png", "purpose": "封面主视觉", "via": "ai",`,
+      `                   "prompt": "一句话描述这张图", "aspect_ratio": "16:9",`,
+      `                   "crop": "adaptive", "pattern": "P1 单视觉" }],`,
+    ] : []),
     `      "table": { "columns": [], "rows": [] },`,
     `      "chart": { "type": "column", "categories": [], "series": [] } }`,
     `  ]`,
