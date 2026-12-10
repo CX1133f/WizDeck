@@ -73,24 +73,50 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
   dlg.className = 'ed-aisettings'
   dlg.innerHTML =
     `<form class="ed-aisettings-form" autocomplete="off">` +
-      `<h2>${escapeHtml(t('模型配置'))}</h2>` +
+      /* 标题行右侧的 ✕：与「快捷键与提示」同一套（Esc / 点遮罩本来就能关，
+         但鼠标用户找的是这个角标）。 */
+      `<div class="ed-aisettings-head">` +
+        `<h2>${escapeHtml(t('模型配置'))}</h2>` +
+        `<button type="button" class="ed-aisettings-close" aria-label="${escapeHtml(t('关闭'))}">✕</button>` +
+      `</div>` +
       `<p class="ed-aisettings-lede">${escapeHtml(t('配置一个 OpenAI 兼容的模型服务。密钥只发送给这台服务端，保存后不会再显示。'))}</p>` +
+      /* 模型与配图各自成卡：按钮跟在**自己那件事**的末尾，不是悬在两段的中间。
+         两张卡住在 .ed-aisettings-body 里 —— 标题固定、内容区细滚动条，
+         与「快捷键与提示」面板同一套（scripts 的截图回归认这个形状）。 */
+      `<div class="ed-aisettings-body">` +
+      `<section class="ed-aicfg">` +
       `<div class="ed-aisettings-state"></div>` +
-      `<label>${escapeHtml(t('服务地址'))}` +
-        `<input class="ai-base" type="text" inputmode="url" spellcheck="false" placeholder="https://api.openai.com/v1">` +
-        `<span class="ed-aisettings-hint">${escapeHtml(t('填到 /v1 为止；本机 Ollama / LM Studio 可用 http://127.0.0.1:…'))}</span>` +
-      `</label>` +
-      `<label>${escapeHtml(t('模型名'))}` +
-        `<input class="ai-model" type="text" spellcheck="false" placeholder="gpt-4o-mini">` +
-      `</label>` +
-      `<label>${escapeHtml(t('逐页模型（可留空）'))}` +
-        `<input class="ai-design-model" type="text" spellcheck="false">` +
-        `<span class="ed-aisettings-hint">${escapeHtml(t('只有「逐页画版面」这一步用它；留空就用上面的模型名。画版面是整条链最慢的一段，同一个地址上换个解码更快的模型能快好几倍。'))}</span>` +
-      `</label>` +
-      `<label>${escapeHtml(t('API Key'))}` +
-        `<input class="ai-key" type="password" autocomplete="new-password" spellcheck="false">` +
-        `<span class="ed-aisettings-hint ai-keyhint"></span>` +
-      `</label>` +
+      /* 两组「模型名 / 服务地址 / API Key」各自成套：主模型一组，逐页一组。
+         逐页三项都留空 = 整步沿用主模型；换厂商就三项一起填。 */
+      `<div class="ed-aisub">` +
+        `<b class="ed-aisub-h">${escapeHtml(t('主模型'))}</b>` +
+        `<label>${escapeHtml(t('模型名'))}` +
+          `<input class="ai-model" type="text" spellcheck="false" placeholder="gpt-4o-mini">` +
+        `</label>` +
+        `<label>${escapeHtml(t('服务地址'))}` +
+          `<input class="ai-base" type="text" inputmode="url" spellcheck="false" placeholder="https://api.openai.com/v1">` +
+          `<span class="ed-aisettings-hint">${escapeHtml(t('填到 /v1 为止；本机 Ollama / LM Studio 可用 http://127.0.0.1:…'))}</span>` +
+        `</label>` +
+        `<label>API Key` +
+          `<input class="ai-key" type="password" autocomplete="new-password" spellcheck="false">` +
+          `<span class="ed-aisettings-hint ai-keyhint"></span>` +
+        `</label>` +
+      `</div>` +
+      `<div class="ed-aisub">` +
+        `<b class="ed-aisub-h">${escapeHtml(t('逐页模型（可留空）'))}</b>` +
+        `<span class="ed-aisub-note">${escapeHtml(t('只有「逐页画版面」这一步用它；留空就用主模型。画版面是整条链最慢的一段，换个解码更快的模型能快好几倍；来自另一家厂商时，下面三项一起填。'))}</span>` +
+        `<label>${escapeHtml(t('模型名'))}` +
+          `<input class="ai-design-model" type="text" spellcheck="false">` +
+        `</label>` +
+        `<label>${escapeHtml(t('服务地址'))}` +
+          `<input class="ai-design-base" type="text" inputmode="url" spellcheck="false" placeholder="${escapeHtml(t('留空沿用主模型地址'))}">` +
+          `<span class="ed-aisettings-hint">${escapeHtml(t('与主模型同厂商就留空；换厂商填它的 /v1 地址。'))}</span>` +
+        `</label>` +
+        `<label>API Key` +
+          `<input class="ai-design-key" type="password" autocomplete="new-password" spellcheck="false">` +
+          `<span class="ed-aisettings-hint ai-design-keyhint"></span>` +
+        `</label>` +
+      `</div>` +
       `<div class="ed-aisettings-msg" role="status" aria-live="polite"></div>` +
       `<div class="ed-aisettings-actions">` +
         `<button type="button" class="ai-clear">${escapeHtml(t('清除网页配置'))}</button>` +
@@ -99,6 +125,7 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
         `<button type="button" class="ai-test">${escapeHtml(t('测试连接'))}</button>` +
         `<button type="submit" class="ai-save ed-primary">${escapeHtml(t('保存'))}</button>` +
       `</div>` +
+      `</section>` +
       `<fieldset class="ed-imgcfg">` +
         `<legend>${escapeHtml(t('配图（AI 生图）'))}</legend>` +
         `<div class="ed-aisettings-state img-state"></div>` +
@@ -125,6 +152,7 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
           `<button type="button" class="img-save">${escapeHtml(t('保存配图'))}</button>` +
         `</div>` +
       `</fieldset>` +
+      `</div>` +
     `</form>`
   document.body.appendChild(dlg)
 
@@ -132,6 +160,9 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
   const base = dlg.querySelector<HTMLInputElement>('.ai-base')!
   const model = dlg.querySelector<HTMLInputElement>('.ai-model')!
   const designModel = dlg.querySelector<HTMLInputElement>('.ai-design-model')!
+  const designBase = dlg.querySelector<HTMLInputElement>('.ai-design-base')!
+  const designKey = dlg.querySelector<HTMLInputElement>('.ai-design-key')!
+  const designKeyHint = dlg.querySelector<HTMLElement>('.ai-design-keyhint')!
   const key = dlg.querySelector<HTMLInputElement>('.ai-key')!
   const keyHint = dlg.querySelector<HTMLElement>('.ai-keyhint')!
   const status = dlg.querySelector<HTMLElement>('.ed-aisettings-state')!
@@ -206,6 +237,12 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
     base.value = state.baseUrl || ''
     model.value = state.model || ''
     designModel.value = state.designModel || ''
+    designBase.value = state.designBaseUrl || ''
+    designKey.value = ''
+    designKey.placeholder = state.designKeySet ? t('已保存，留空则不修改') : t('留空复用主模型密钥')
+    designKeyHint.textContent = state.designKeySet
+      ? t('服务端已保存逐页密钥；只有要换掉它时才需要填写。')
+      : t('留空 = 沿用主模型的密钥；换了厂商就要填它自己的密钥。')
     key.value = ''
     key.placeholder = state.keySet ? t('已保存，留空则不修改') : t('sk-…')
     keyHint.textContent = state.keySet
@@ -213,7 +250,7 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
       : t('密钥不会写进浏览器存储；保存后只保留在服务端。')
     clearBtn.style.display = state.source === 'web' ? '' : 'none'
     const locked = !state.canConfigure
-    for (const el of [base, model, designModel, key, saveBtn, testBtn, clearBtn]) {
+    for (const el of [base, model, designModel, designBase, designKey, key, saveBtn, testBtn, clearBtn]) {
       ;(el as HTMLInputElement | HTMLButtonElement).disabled = locked || busy
     }
     if (locked) {
@@ -224,8 +261,11 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
   const read = () => ({
     baseUrl: base.value.trim(),
     model: model.value.trim(),
-    /* 逐页模型：空串就是「用主模型」（服务端据此清掉已保存的那一份）。 */
+    /* 逐页模型：空串就是「用主模型」（服务端据此清掉已保存的那一份）。
+       逐页地址与密钥：空串 = 沿用主模型的对应值。 */
     designModel: designModel.value.trim(),
+    designBaseUrl: designBase.value.trim(),
+    designApiKey: designKey.value.trim(),
     apiKey: key.value.trim(),
   })
 
@@ -434,10 +474,11 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
   })
 
   cancel.addEventListener('click', () => finish(null))
+  dlg.querySelector<HTMLButtonElement>('.ed-aisettings-close')!.addEventListener('click', () => finish(null))
   dlg.addEventListener('cancel', (e) => { e.preventDefault(); finish(null) })
   dlg.addEventListener('click', (e) => { if (e.target === dlg) finish(null) })
 
-  for (const el of [base, model, designModel, key]) {
+  for (const el of [base, model, designModel, designBase, designKey, key]) {
     el.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
         e.preventDefault()
@@ -460,7 +501,7 @@ export async function openAiSettingsDialog(opts: AiSettingsOptions = {}): Promis
   paintImages()
   if (loadError) setMsg(t('读取当前配置失败：{msg}', { msg: loadError }), 'err')
   dlg.showModal()
-  base.focus()
+  model.focus()
   return donePromise
 }
 

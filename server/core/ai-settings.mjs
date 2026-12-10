@@ -22,7 +22,7 @@ import { aiConfig, checkEndpoint, resolveProvider } from './ai.mjs'
 import { AppError } from './errors.mjs'
 
 const FILE = 'ai-settings.json'
-const MAX = { baseUrl: 500, model: 200, designModel: 200, apiKey: 2_000 }
+const MAX = { baseUrl: 500, model: 200, designModel: 200, apiKey: 2_000, designBaseUrl: 500, designApiKey: 2_000 }
 const clean = (v) => String(v == null ? '' : v).trim()
 
 /** 地址只到 /v1 为止；把整条 chat/completions 填进来会拼出两条路径。 */
@@ -76,6 +76,13 @@ function normalizeDesignModel(raw) {
   return value
 }
 
+/** 逐页模型的可选独立地址：留空 = 沿用主模型的地址。 */
+function normalizeDesignBase(raw) {
+  const value = clean(raw)
+  if (!value) return ''
+  return normalizeBase(value)
+}
+
 function runtimeEnv(s) {
   return {
     WIZDECK_AI_BASE_URL: s.baseUrl,
@@ -89,8 +96,10 @@ function envSettings(env) {
     baseUrl: clean(env.WIZDECK_AI_BASE_URL).replace(/\/+$/, ''),
     apiKey: clean(env.WIZDECK_AI_API_KEY),
     model: clean(env.WIZDECK_AI_MODEL),
-    /* 逐页模型的环境变量口径：留空 = 用主模型。 */
+    /* 逐页模型的环境变量口径：留空 = 用主模型。地址与密钥留空 = 沿用主模型的。 */
     designModel: clean(env.WIZDECK_AI_DESIGN_MODEL),
+    designBaseUrl: clean(env.WIZDECK_AI_DESIGN_BASE_URL).replace(/\/+$/, ''),
+    designApiKey: clean(env.WIZDECK_AI_DESIGN_API_KEY),
   }
 }
 
@@ -126,11 +135,15 @@ export async function createAiSettings(opts) {
       const model = normalizeModel(raw.model)
       const apiKey = normalizeKey(raw.apiKey)
       const designModel = normalizeDesignModel(raw.designModel)
+      const designBaseUrl = normalizeDesignBase(raw.designBaseUrl)
+      const designApiKey = normalizeKey(raw.designApiKey)
       if (apiKey) {
         runtime = {
           baseUrl,
           model,
           designModel,
+          designBaseUrl,
+          designApiKey,
           apiKey,
           updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
         }
@@ -158,8 +171,10 @@ export async function createAiSettings(opts) {
   /**
    * 「逐页画版面」那一步用的那一份。
    *
-   * 没配逐页模型（或配的跟主模型一样）时，**就是主模型那一份** —— 行为与以前
-   * 完全一样。配了别的模型时，只有逐页这一步换成它；规划那一步照旧用主模型。
+   * 没配任何逐页专属项（模型名 / 地址 / 密钥都与主模型相同或留空）时，**就是
+   * 主模型那一份** —— 行为与以前完全一样。配了就把逐页这一步换成它：三个字段
+   * 各自留空 = 沿用主模型的对应值，所以**主模型与逐页模型可以来自不同厂商**
+   * （换厂商时把逐页地址与逐页密钥一起填上）。
    *
    * 宿主注入的 provider 只有一份（宿主自己决定用哪个模型），所以那里直接回主模型。
    */
@@ -173,26 +188,33 @@ export async function createAiSettings(opts) {
     const src = runtime ? 'web' : (envCfg.baseUrl && envCfg.apiKey && envCfg.model ? 'env' : 'none')
     const cfg = runtime || envCfg
     const designModel = clean(cfg.designModel)
-    /* 没配，或配的就是主模型 —— 没有第二份可用，直接用主模型那一份。 */
-    if (!designModel || designModel === cfg.model) return resolve()
+    const designBaseUrl = clean(cfg.designBaseUrl)
+    const designApiKey = clean(cfg.designApiKey)
+    /* 三项都没换（或换的就是主模型的同一份）—— 没有第二份可用，直接用主模型。 */
+    const sameModel = !designModel || designModel === cfg.model
+    const sameBase = !designBaseUrl || designBaseUrl === cfg.baseUrl
+    const sameKey = !designApiKey || designApiKey === cfg.apiKey
+    if (sameModel && sameBase && sameKey) return resolve()
     return decorate(resolveProvider({ timeoutMs }, {
-      WIZDECK_AI_BASE_URL: cfg.baseUrl,
-      WIZDECK_AI_API_KEY: cfg.apiKey,
-      WIZDECK_AI_MODEL: designModel,
+      WIZDECK_AI_BASE_URL: designBaseUrl || cfg.baseUrl,
+      WIZDECK_AI_API_KEY: designApiKey || cfg.apiKey,
+      WIZDECK_AI_MODEL: designModel || cfg.model,
     }), src)
   }
 
   function publicState() {
     const resolved = resolve()
     const src = resolved.source
-    const cfg = src === 'web' ? runtime : (src === 'env' ? envCfg : { baseUrl: '', model: '', apiKey: '', designModel: '' })
+    const cfg = src === 'web' ? runtime : (src === 'env' ? envCfg : { baseUrl: '', model: '', apiKey: '', designModel: '', designBaseUrl: '', designApiKey: '' })
     return {
       configured: !!resolved.ok,
       source: src,
       baseUrl: src === 'host' ? '' : (cfg.baseUrl || ''),
       model: src === 'host' ? (resolved.info.model || 'host') : (cfg.model || ''),
-      /* 逐页模型（留空 = 用主模型）。模型名不是秘密，可以回。 */
+      /* 逐页模型（留空 = 用主模型）。模型名与地址不是秘密，可以回；密钥不回。 */
       designModel: src === 'host' ? (hostDesignProvider ? 'host' : '') : (cfg.designModel || ''),
+      designBaseUrl: src === 'host' ? '' : (cfg.designBaseUrl || ''),
+      designKeySet: src === 'host' ? false : !!cfg.designApiKey,
       keySet: src === 'host' ? false : !!cfg.apiKey,
       updatedAt: src === 'web' ? runtime.updatedAt : '',
       canConfigure: enabled && !hostProvider,
@@ -213,7 +235,13 @@ export async function createAiSettings(opts) {
     const designModel = input.designModel === undefined
       ? normalizeDesignModel(runtime?.designModel ?? envCfg.designModel)
       : normalizeDesignModel(input.designModel)
-    return { baseUrl, model, designModel, apiKey }
+    const designBaseUrl = input.designBaseUrl === undefined
+      ? normalizeDesignBase(runtime?.designBaseUrl ?? envCfg.designBaseUrl)
+      : normalizeDesignBase(input.designBaseUrl)
+    /* 逐页密钥与主密钥同口径：留空 = 沿用已保存的那一把。 */
+    const designApiKey = normalizeKey(input.designApiKey)
+      || (input.designApiKey === undefined ? (runtime?.designApiKey || envCfg.designApiKey) : '')
+    return { baseUrl, model, designModel, designBaseUrl, designApiKey, apiKey }
   }
 
   async function write(next) {
@@ -238,7 +266,7 @@ export async function createAiSettings(opts) {
     next.updatedAt = new Date().toISOString()
     await write(next)
     runtime = next
-    log(`[ai-settings] 已保存网页配置：${next.baseUrl} · ${next.model}${next.designModel ? ` · 逐页用 ${next.designModel}` : ''}`)
+    log(`[ai-settings] 已保存网页配置：${next.baseUrl} · ${next.model}${next.designModel || next.designBaseUrl ? ` · 逐页用 ${next.designModel || next.model}${next.designBaseUrl ? ` @ ${next.designBaseUrl}` : ''}` : ''}`)
     return publicState()
   }
 
@@ -275,11 +303,16 @@ export async function createAiSettings(opts) {
       reply: String(reply.text || '').slice(0, 80),
       ms: Date.now() - started,
     }
-    if (draft.designModel && draft.designModel !== draft.model) {
+    /* 逐页那一份只要有任何一项与主模型不同（模型名 / 地址 / 密钥），就单独测一次。
+       地址与密钥留空 = 沿用主模型的对应值 —— 与 resolveDesign 同一套口径。 */
+    const designDiff = (draft.designModel && draft.designModel !== draft.model)
+      || (draft.designBaseUrl && draft.designBaseUrl !== draft.baseUrl)
+      || (draft.designApiKey && draft.designApiKey !== draft.apiKey)
+    if (designDiff) {
       const dResolved = resolveProvider({ timeoutMs }, {
-        WIZDECK_AI_BASE_URL: draft.baseUrl,
-        WIZDECK_AI_API_KEY: draft.apiKey,
-        WIZDECK_AI_MODEL: draft.designModel,
+        WIZDECK_AI_BASE_URL: draft.designBaseUrl || draft.baseUrl,
+        WIZDECK_AI_API_KEY: draft.designApiKey || draft.apiKey,
+        WIZDECK_AI_MODEL: draft.designModel || draft.model,
       })
       if (!dResolved.ok) throw new AppError(503, 'ai-missing', dResolved.reason || '逐页模型配置不完整')
       const t1 = Date.now()
@@ -288,12 +321,12 @@ export async function createAiSettings(opts) {
           [{ role: 'user', content: '这是一次连接测试。只回复 OK 两个字母，不要解释。' }],
           { timeoutMs: Math.min(timeoutMs, 30_000) },
         )
-        out.design = { ok: true, model: dReply.model || draft.designModel, ms: Date.now() - t1 }
+        out.design = { ok: true, model: dReply.model || draft.designModel || draft.model, ms: Date.now() - t1 }
       } catch (e) {
         /* 上游的错已经由 ai.mjs 翻成人话了（模型名不存在会说「上游没有这个模型名」）。
            这里只把它归到「逐页模型」上，别让人以为是主模型坏了。 */
         const detail = (e && e.detail) || (e && e.message) || String(e)
-        throw new AppError((e && e.code) || 'ai-status', `逐页模型「${draft.designModel}」不可用：${detail}`)
+        throw new AppError((e && e.status) || 503, (e && e.code) || 'ai-design-model', `逐页模型「${draft.designModel || draft.model}」不可用：${detail}`)
       }
     }
     return out

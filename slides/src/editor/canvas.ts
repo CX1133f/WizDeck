@@ -370,6 +370,12 @@ export class SlideCanvas {
     }, true)
 
     this.stage.addEventListener('dblclick', (ev) => {
+      // The interrupted press called stopDrag(), which never runs dragEnd, so
+      // nothing downstream consumes doublePress here. By dblclick time every
+      // dragEnd/resizeEnd for this gesture has fired; clear the flag so it
+      // cannot swallow the NEXT gesture's commit (a touch drag has no mousedown
+      // to reset it).
+      this.doublePress = false
       const target = ev.target as HTMLElement
       const textEl = target.closest<HTMLElement>('.wizdeck-el-text, .wizdeck-el-code')
       if (textEl) { this.startTextEdit(textEl); return }
@@ -857,6 +863,7 @@ export class SlideCanvas {
   get isCropEditing() { return this.cropEditor.active }
 
   startCropEdit(elId: string) {
+    if (this.store.readOnly) return
     this.commitTextEdit()
     this.store.select([elId])
     this.cropEditor.start(elId)
@@ -1299,14 +1306,22 @@ export class SlideCanvas {
     })
     mv.on('resizeEnd', ({ isDrag }) => {
       mv.keepRatio = false
+      if (dropDoubleClickDrag(isDrag)) return
       if (isDrag) commitFrames()
     })
-    mv.on('resizeGroupEnd', ({ isDrag }) => isDrag && commitFrames())
+    mv.on('resizeGroupEnd', ({ isDrag }) => {
+      if (dropDoubleClickDrag(isDrag)) return
+      if (isDrag) commitFrames()
+    })
     mv.on('rotateEnd', ({ isDrag }) => {
       mv.throttleRotate = 1
+      if (dropDoubleClickDrag(isDrag)) return
       if (isDrag) commitFrames()
     })
-    mv.on('rotateGroupEnd', ({ isDrag }) => isDrag && commitFrames())
+    mv.on('rotateGroupEnd', ({ isDrag }) => {
+      if (dropDoubleClickDrag(isDrag)) return
+      if (isDrag) commitFrames()
+    })
   }
 
   /** Read live DOM styles back into the model in one undo step. */

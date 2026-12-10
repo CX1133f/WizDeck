@@ -179,8 +179,8 @@ server/
 | 方法 | 路径 | 作用 |
 |---|---|---|
 | GET | `/health` | 能力面：模型、Python、转换器、仓库、**风格目录**、**品牌目录**、**素材能力（图片/旁白）**、上限；**不含密钥** |
-| GET | `/settings/ai` | 当前模型配置；只回 `baseUrl/model/designModel/keySet/source`，**不回密钥** |
-| PUT | `/settings/ai` | 保存网页模型配置（`apiKey` 留空 = 沿用旧密钥；`designModel` 留空 = 逐页用主模型） |
+| GET | `/settings/ai` | 当前模型配置；只回 `baseUrl/model/designModel/designBaseUrl/designKeySet/keySet/source`，**不回任何密钥** |
+| PUT | `/settings/ai` | 保存网页模型配置（`apiKey` 留空 = 沿用旧密钥；`designModel` 留空 = 逐页用主模型；`designBaseUrl`/`designApiKey` 留空 = 逐页沿用主模型的地址与密钥 —— 三项齐填可让逐页换一个厂商） |
 | DELETE | `/settings/ai` | 清除网页配置，回落到环境变量 / 未配置 |
 | POST | `/settings/ai/test` | 用草稿值测试上游连通性 |
 | GET | `/settings/image` | 配图后端与能力（`backend/label/ready/source/keySet/reason/backends[]`）；**不回密钥** |
@@ -722,6 +722,8 @@ SVG 一起重新编号（两步改名，避免撞名）。
 | `WIZDECK_AI_API_KEY` | — | 密钥；网页配置保存后也会写到 `data/ai-settings.json` |
 | `WIZDECK_AI_MODEL` | — | 模型名 |
 | `WIZDECK_AI_DESIGN_MODEL` | — | 「逐页画版面」那一步用的模型名；留空 = 用主模型。画版面是整条链最慢的一段（每页一次模型调用，实测 71~407 秒），同一个端点上换个解码更快的模型能快好几倍（实测 18~36 秒）。网页配置里对应「逐页模型」那个字段 |
+| `WIZDECK_AI_DESIGN_BASE_URL` | — | 逐页模型的独立服务地址（填到 /v1 为止）；留空 = 沿用 `WIZDECK_AI_BASE_URL`。与 `WIZDECK_AI_DESIGN_MODEL` 搭配，可让逐页那一步走**另一家厂商** |
+| `WIZDECK_AI_DESIGN_API_KEY` | — | 逐页独立地址的密钥；留空 = 沿用 `WIZDECK_AI_API_KEY`（换厂商时通常要填，DashScope 的 key 打别家只会换来一句 401） |
 | `WIZDECK_AI_TIMEOUT_MS` | `300000` | 单次模型调用超时 |
 | `WIZDECK_AI_OUTLINE_TIMEOUT_MS` | `600000` | 第 1 阶段（规划）的预算 —— 它要出一整份计划，推理模型还得先「想」一会儿，比普通调用大得多 |
 | `WIZDECK_AI_THINKING_OUTLINE` | `off` | 第 1 阶段要不要让模型先想：`on` / `off` / `auto`。`off` 是默认（实测快 2.4~3.9 倍，产出结构一致；**第一轮没过校验会自动升级成「想得深」再问一次**）。`auto` 不带这个字段 |
@@ -752,7 +754,9 @@ apiKey**；页面也不把密钥写进 localStorage。把 `data/` 当成机密�
 
 **「逐页模型」**（`designModel` / `WIZDECK_AI_DESIGN_MODEL`）是可选的第二个模型名：
 只有第 2 阶段「逐页画版面」用它，规划那一步照旧用主模型。留空 = 用主模型（行为与
-从前完全一样）。为什么值得给这个口子 —— 画版面是整条链最慢的一段（每页一次模型
+从前完全一样）。再配 `designBaseUrl` / `designApiKey`（或同名环境变量）可以把逐页
+那一步**换到另一家厂商**：三个字段各自留空都回落到主模型的对应值，所以「同厂商换
+快模型」只填模型名，「换厂商」才需要地址与密钥一起填。为什么值得给这个口子 —— 画版面是整条链最慢的一段（每页一次模型
 调用，实测 71~407 秒），而同一个端点上换个解码更快的模型能快好几倍（实测 18~36
 秒）；规划要的是「想得周全」，画版面是「照着合同执行」，两者对模型的要求本来就不
 一样。「测试连接」会连它一起测，模型名写错当场就能看见。

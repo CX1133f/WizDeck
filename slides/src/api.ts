@@ -331,6 +331,10 @@ export interface AiSettingsState {
   model: string
   /** 「逐页画版面」那一步用的模型名；留空 = 用主模型 */
   designModel?: string
+  /** 逐页模型的独立服务地址；留空 = 沿用主模型地址（可与主模型来自不同厂商） */
+  designBaseUrl?: string
+  /** 逐页独立密钥是否已在服务端保存（服务端永不回显密钥本身） */
+  designKeySet?: boolean
   keySet: boolean
   updatedAt?: string
   canConfigure: boolean
@@ -343,6 +347,9 @@ export interface AiSettingsInput {
   model: string
   /** 逐页模型：留空 = 用主模型（不传这一项则沿用服务端已保存的那一份） */
   designModel?: string
+  /** 逐页独立地址 / 密钥：留空 = 沿用主模型的对应值 */
+  designBaseUrl?: string
+  designApiKey?: string
   /** 留空 = 沿用服务端已保存 / 环境变量里的密钥 */
   apiKey?: string
 }

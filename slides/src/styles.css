@@ -2835,33 +2835,105 @@ dialog.ed-gendialog .ed-genai-ok,
 /* ————— model settings dialog —————
    密钥输入框只在这一刻有值；重新打开时服务端只回 keySet，密码框是空的。 */
 dialog.ed-aisettings {
+  display: flex;
+  flex-direction: column;
   border: 0;
   border-radius: 16px;
-  padding: 22px;
-  width: min(520px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
-  overflow: auto;
+  padding: 22px 22px 0;
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(84vh, calc(100vh - 32px));
+  overflow: hidden;              /* 圆角把内容裁进去，滚动条收在角内 */
   background: var(--surface);
   color: var(--ink);
   box-shadow: 0 24px 70px rgb(15 23 36 / 0.32);
   font-size: 13px;
   font-family: inherit;
 }
+.ed-aisettings-form { display: flex; flex-direction: column; min-height: 0; }
 dialog.ed-aisettings::backdrop { background: rgb(15 23 36 / 0.42); }
+/* 标题行：左标题右 ✕，钉在顶部不随内容滚 —— 与帮助面板的 .ed-help-head 同款。 */
+.ed-aisettings-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
 dialog.ed-aisettings h2 { margin: 0 0 6px; font-size: 17px; }
-.ed-aisettings-lede { margin: 0 0 14px; color: var(--ink-2); line-height: 1.6; }
+.ed-aisettings-close {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  margin-bottom: 6px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+}
+.ed-aisettings-close:hover { color: var(--danger); border-color: var(--danger); background: rgb(224 90 100 / 0.06); }
+.ed-aisettings-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ed-aisettings-lede { flex: none; margin: 0 0 14px; color: var(--ink-2); line-height: 1.6; }
+/* 内容区自己滚：标题与说明钉在顶上，卡片不再整页翻页 ——
+   与「快捷键与提示」的 .ed-help-cols 同一套滚动条。 */
+.ed-aisettings-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 12px;
+  padding-bottom: 20px;
+  scrollbar-width: thin;
+  scrollbar-color: #CDD6E2 transparent;
+}
+.ed-aisettings-body::-webkit-scrollbar { width: 8px; }
+.ed-aisettings-body::-webkit-scrollbar-track { background: transparent; }
+.ed-aisettings-body::-webkit-scrollbar-thumb { background: #CDD6E2; border-radius: 999px; }
+.ed-aisettings-body::-webkit-scrollbar-thumb:hover { background: #B6C2D2; }
+/* 模型段与配图段各自成卡：淡底面板 + 弱化描边，按钮跟在卡片末尾。
+   「清除/取消/测试/保存」悬在两段中间的样子，就是旧版最迷惑的地方。 */
+.ed-aicfg {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  border-radius: 12px;
+  background: var(--chrome);
+}
+/* 「主模型」与「逐页模型」两组各带一个小标题：模型名 / 服务地址 / API Key
+   三项成套，不再交叉穿插。第二组用分隔线压住，视觉上是「同一件事的延伸」。 */
+.ed-aisub { margin-top: 14px; }
+.ed-aisub:first-of-type { margin-top: 0; }
+.ed-aisub + .ed-aisub {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.ed-aisub-h { display: block; font-size: 12.5px; font-weight: 700; color: var(--ink); }
+.ed-aisub-note {
+  display: block;
+  margin-top: 3px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+dialog.ed-aisettings .ed-aisub label:first-of-type { margin-top: 10px; }
 .ed-aisettings-state {
   margin-bottom: 14px;
   padding: 8px 10px;
-  border: 1px solid var(--line);
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, transparent);
   border-radius: 8px;
-  background: var(--accent-050);
+  background: var(--surface);
   color: var(--accent-ink);
   font-size: 12px;
   line-height: 1.5;
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
-.ed-aisettings-state.is-warn { background: var(--warm-050); color: var(--warm-ink); }
+.ed-aisettings-state.is-warn { background: var(--warm-050); border-color: color-mix(in srgb, var(--warm) 30%, transparent); color: var(--warm-ink); }
 dialog.ed-aisettings label {
   display: block;
   margin: 12px 0 0;
@@ -2869,6 +2941,7 @@ dialog.ed-aisettings label {
   font-size: 12px;
   font-weight: 600;
 }
+dialog.ed-aisettings label:first-of-type { margin-top: 0; }
 dialog.ed-aisettings input {
   display: block;
   width: 100%;
@@ -2877,7 +2950,7 @@ dialog.ed-aisettings input {
   padding: 9px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--field);
+  background: var(--surface);
   color: var(--ink);
   font: inherit;
   font-size: 13px;
@@ -2888,7 +2961,7 @@ dialog.ed-aisettings input:focus {
   box-shadow: 0 0 0 3px rgb(47 128 237 / 0.16);
 }
 dialog.ed-aisettings input:disabled { opacity: 0.55; }
-/* 配图后端是个下拉，外观要跟上面两个输入框同一套，不能露出浏览器默认样式。 */
+/* 配图后端是个下拉，外观要跟上面几个输入框同一套，不能露出浏览器默认样式。 */
 dialog.ed-aisettings select {
   display: block;
   width: 100%;
@@ -2897,7 +2970,7 @@ dialog.ed-aisettings select {
   padding: 9px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--field);
+  background: var(--surface);
   color: var(--ink);
   font: inherit;
   font-size: 13px;
@@ -2908,16 +2981,18 @@ dialog.ed-aisettings select:focus {
   box-shadow: 0 0 0 3px rgb(47 128 237 / 0.16);
 }
 dialog.ed-aisettings select:disabled { opacity: 0.55; }
-.ed-aisettings-hint { display: block; margin-top: 4px; color: var(--ink-3); font-size: 11.5px; line-height: 1.5; }
+/* 提示行跟在 label 里会继承 600 字重 —— 灰粗一坨比正文还重，这里压回 400。 */
+.ed-aisettings-hint { display: block; margin-top: 4px; color: var(--ink-3); font-weight: 400; font-size: 11.5px; line-height: 1.5; }
 .ed-aisettings-msg { min-height: 19px; margin-top: 10px; color: var(--ink-2); font-size: 12.5px; line-height: 1.5; }
+.ed-aisettings-msg:empty { min-height: 0; margin-top: 0; }
 .ed-aisettings-msg.is-ok { color: var(--success); }
 .ed-aisettings-msg.is-err { color: var(--danger); }
-.ed-aisettings-actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.ed-aisettings-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
 .ed-aisettings-actions .spacer { flex: 1; }
 .ed-aisettings-actions button {
   padding: 8px 14px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: 9px;
   background: var(--surface);
   color: var(--ink);
   font: inherit;
@@ -2931,17 +3006,19 @@ dialog.ed-aisettings select:disabled { opacity: 0.55; }
 .ed-aisettings-actions button.ai-clear:hover { color: var(--danger); text-decoration: underline; }
 .ed-aisettings-actions button.ai-save { border: 0; background: var(--accent-solid); color: var(--accent-on); }
 .ed-aisettings-actions button.ai-save:hover { background: var(--accent-solid-hover); }
-/* 配图那半段：一条分隔线 + 自己的按钮组，看起来是「同一个框里的第二件事」，
-   不是第二个对话框。 */
+/* 配图那半段：与模型段同款卡片 —— 「同一个框里的第二件事」，不是第二个对话框。
+   fieldset 的 UA 默认 min-width: min-content，长 URL 会把整张卡顶出滚动区 —— 压回 0。 */
 .ed-imgcfg {
-  margin: 18px 0 0;
-  padding: 4px 14px 14px;
-  border: 0;
-  border-top: 1px solid var(--line);
-  border-radius: 0;
+  min-width: 0;
+  margin: 14px 0 0;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  border-radius: 12px;
+  background: var(--chrome);
 }
 .ed-imgcfg > legend {
-  padding: 0 6px 0 0;
+  margin-inline-start: 10px;
+  padding: 0 6px;
   color: var(--ink);
   font-size: 13px;
   font-weight: 700;
@@ -3349,7 +3426,7 @@ input.ed-toggle { width: 16px; height: 16px; accent-color: var(--accent); cursor
 .wd-gen-label { margin: 4px 0 6px; color: var(--ink-2); font-size: 12px; font-weight: 600; }
 .wd-gen-hint { display: block; font-weight: 400; color: var(--ink-3); margin: -2px 0 2px; line-height: 1.5; }
 .wd-gen-file { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
-.wd-gen-filemeta { font-weight: 400; font-size: 11.5px; color: var(--ink-3); }
+.wd-gen-filemeta { font-weight: 400; font-size: 11.5px; line-height: 1.45; color: var(--ink-3); margin-top: 5px; }
 
 /* 主题芯片：白卡 + 三块色板，选中用品牌蓝描边 + 极浅蓝底 */
 .wd-start-themes { display: flex; gap: 8px; }
@@ -4075,31 +4152,29 @@ details.wd-card[open] .wd-card-toggle { transform: rotate(180deg); }
 .ed-help-sec {
   margin: 0 0 14px;
   padding: 12px 14px 10px;
-  border: 1px solid var(--line);
+  border: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
   border-radius: 12px;
-  background: var(--surface);
+  background: var(--chrome);
 }
 .ed-help-sec h3 {
   display: flex;
   align-items: center;
   gap: 7px;
   margin: 0 0 8px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   color: var(--accent-ink);
 }
 .ed-help-sec h3::before {
   content: '';
-  width: 7px;
-  height: 7px;
+  width: 3px;
+  height: 12px;
   border-radius: 2px;
   background: var(--accent);
   flex: none;
 }
 .ed-help-row {
-  grid-template-columns: 116px 1fr;
+  grid-template-columns: 132px 1fr;
   gap: 10px;
   padding: 5px 6px;
   border-radius: 7px;
@@ -4108,13 +4183,15 @@ details.wd-card[open] .wd-card-toggle { transform: rotate(180deg); }
 }
 .ed-help-row:hover { background: var(--accent-050); }
 .ed-help-row kbd {
-  background: var(--field);
+  justify-self: end;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 6px;
   box-shadow: 0 1px 0 rgb(30 41 59 / 0.06);
   color: var(--ink);
   padding: 3px 7px;
 }
+.ed-help-row > span { text-wrap: pretty; }
 .ed-help-tips { list-style: none; padding-inline-start: 0; margin: 2px 0 0; }
 .ed-help-tips li { position: relative; padding-left: 20px; margin: 5px 0; line-height: 1.55; }
 .ed-help-tips li::before {
@@ -4203,7 +4280,8 @@ details.wd-card[open] .wd-card-toggle { transform: rotate(180deg); }
 .ed-about.ed-help-box {
   display: flex;
   flex-direction: column;
-  width: 780px;
+  width: 860px;
+  max-width: 94vw;
   max-height: 84vh;
   overflow: hidden;              /* 圆角要把内容裁进去 */
   border-radius: 16px;

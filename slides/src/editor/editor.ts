@@ -2995,8 +2995,12 @@ export class Editor {
     head.append(h, closeB)
     box.appendChild(head)
     closeB.addEventListener('click', () => { overlay.remove(); document.removeEventListener('keydown', onKey, true) })
-    // Two explicit columns, placed by hand for balance + theme: LEFT = general
-    // shortcuts & tips, RIGHT = the line/curve/path pointer-editing features.
+    // Two explicit columns, placed by hand for balance + theme. The old split
+    // (LEFT = everything general, RIGHT = pointer-editing only) left the right
+    // column at 11 rows against 30 on the left — a whole half of the dialog
+    // was dead space. Now: LEFT = 编辑 · 画布 · 提示 (authoring + canvas +
+    // tips), RIGHT = 演示 · 直线与曲线 · 运动路径 (presenting + pointer
+    // editing). 20 + 4 bullets against 21 rows — the columns end together.
     // (Auto column-count balanced poorly with these chunky, unsplittable sections.)
     const cols = div('ed-help-cols')
     box.appendChild(cols)
@@ -3050,7 +3054,7 @@ export class Editor {
       [t('Double-click'), t('Add a point on the path; double-click a point to remove it')],
       [t('Scroll a point'), t('Set how fast the element moves through that point')],
     ])
-    section(colL, t('Presenting'), [
+    section(colR, t('Presenting'), [
       ['F5', t('Present')],
       ['F', t('Toggle fullscreen while presenting')],
       ['S', t('Speaker view — notes on a second screen if you have one')],
