@@ -978,9 +978,10 @@ export function createDesigner(deps) {
              却省掉一次几百秒的整页重问。 */
           if (planIconLibrary) {
             const q = qualifyIconRefs(parsed, planIconLibrary, root)
-            if (q.renamed.length) {
+            if (q.renamed.length || q.dropped.length) {
               parsed = q.svg
               pageRepairs.push(...q.renamed.map((r) => `图标引用补上库名：${r}`))
+              pageRepairs.push(...q.dropped.map((r) => `剔除解析不了的图标引用（留着会打挂整稿编译）：${r}`))
             }
           }
           verdict = validateSvg(parsed, size, pageImages)

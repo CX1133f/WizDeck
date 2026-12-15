@@ -141,8 +141,10 @@ export function expandModuleBounds(svg, fixes, opts = {}) {
     }
     const cw = container.r - container.l
     const ch = container.b - container.t
-    const growW = cw > 0 ? (box.r - container.r) / cw : 0
-    const growH = ch > 0 ? (box.b - container.b) / ch : 0
+    /* 溢出量四个方向都要算：内容向左/上越界同样是溢出，只查右/下会让
+       「往左排错了」绕过 maxGrow 阈值被直接扩界。 */
+    const growW = cw > 0 ? Math.max(box.r - container.r, container.l - box.l) / cw : 0
+    const growH = ch > 0 ? Math.max(box.b - container.b, container.t - box.t) / ch : 0
     if (growW > maxGrow || growH > maxGrow) {
       skipped.push({ id: groupId, why: `溢出量过大（横向 ${(growW * 100).toFixed(0)}% / 纵向 ${(growH * 100).toFixed(0)}%）` })
       continue

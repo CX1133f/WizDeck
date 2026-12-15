@@ -254,11 +254,13 @@ export function svgReply(system, user) {
   const slotY = Math.round(H * 0.46)
   const slotH = Math.round(H * 0.44)
   /* 图标：页提示里给了「本页可用的图标」就照画（写法 = 上游的 data-icon 占位符）。
-     库名从锁的 ## icons 里读，越界的名字在规划期就被剔掉了，这里拿到的都是合法的。 */
+     库名从锁的 ## icons 里读，越界的名字在规划期就被剔掉了，这里拿到的都是合法的。
+     宿主清单的格式是「库/名 / 库/名」（design.mjs 的页提示），按 ' / ' 切条目、
+     再剥掉库名前缀 —— 早先按单个 '/' 切会把库名本身当成图标，画出死引用。 */
   const iconLib = (/^## icons\s*\n([\s\S]*?)(?=^## |$)/m.exec(user || '') || ['', ''])[1]
   const lib = (/^- library:\s*([a-z0-9-]+)/m.exec(iconLib) || [, ''])[1]
   const iconNames = (/本页可用的图标[^：:]*[：:](.+)/.exec(user || '') || [, ''])[1]
-    .split('/').map((s) => s.trim()).filter(Boolean)
+    .split(' / ').map((s) => s.trim().replace(lib ? new RegExp(`^${lib}/`) : /^$^/, '')).filter(Boolean)
   const iconRow = lib && iconNames.length
     ? `<g id="icons" data-pptx-bounds="${x} ${Math.round(H * 0.72)} ${Math.round(W * 0.6)} ${Math.round(H * 0.16)}">` +
       iconNames.map((n, i) => `<use data-icon="${lib}/${n}" x="${x + i * Math.round(W * 0.12)}" y="${Math.round(H * 0.75)}" width="${Math.round(H * 0.06)}" height="${Math.round(H * 0.06)}" fill="${accent}"/>`).join('') +

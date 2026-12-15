@@ -213,13 +213,13 @@ export function resolveIconName(root, lib, name) {
  *
  * @param {string} svg
  * @param {string} lib 本稿选定的风格库
- * @param {string} [root] 给了就能做概念翻译（核库需要它）
+ * @param {string} [root] 给了就能做概念翻译（核库需要它），并且**剔除**修不好的死引用
  */
 export function qualifyIconRefs(svg, lib, root) {
   const src = String(svg || '')
-  if (!lib) return { svg: src, renamed: [] }
+  if (!lib) return { svg: src, renamed: [], dropped: [] }
   const renamed = []
-  const out = src.replace(/data-icon\s*=\s*"([^"]+)"/g, (m, ref) => {
+  let out = src.replace(/data-icon\s*=\s*"([^"]+)"/g, (m, ref) => {
     const raw = String(ref || '').trim()
     if (!raw) return m
     /* ★ 带库名的引用也要翻译：模型常写 `data-icon="tabler-outline/multiply"`
@@ -250,7 +250,19 @@ export function qualifyIconRefs(svg, lib, root) {
     renamed.push(name === raw ? `${raw} → ${next}` : `${raw} → ${name} → ${next}`)
     return `data-icon="${next}"`
   })
-  return { svg: out, renamed }
+  /* ★ 保险：补完库名仍然解析不了的（如模型把库名本身当图标写的
+     `tabler-filled/tabler-filled`），整段 `<use/>` 就地剔除。留着它，
+     icon_sync 认不出、finalize 会把**整稿**编译打挂（实测 compile-failed），
+     而它本来就画不出任何东西 —— 删掉只是丢一个坏图标，页面其余不动。 */
+  const dropped = []
+  if (root) {
+    out = out.replace(/<use\b[^>]*data-icon\s*=\s*"([^"]+)"[^>]*\/>/gi, (m0, ref) => {
+      if (normalizeIconRef(root, ref).ok) return m0
+      dropped.push(ref)
+      return ''
+    })
+  }
+  return { svg: out, renamed, dropped }
 }
 
 /**

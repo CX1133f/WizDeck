@@ -99,24 +99,34 @@ try {
 
     /* ── 3. 主线：模型写版面 → ppt-master 编译 → 原生对象 ────────────── */
     console.log('\n— 主线：模型逐页写版面 → ppt-master 编译 → 真表格 / 真图表 —')
-    const designRes = await fetch(`${srv.url}/api/v1/decks/design`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        outline: pages,
-        /* 把第 1 阶段的 plan 送回去：服务端据此**以人的版本为准**重渲染
-           design_spec.md / spec_lock.md，第 2 阶段才会用上游的 page-context。 */
-        plan: outline.plan,
-        topic: '季度回顾',
-        title: outline.title,
-        summary: outline.summary,
-        theme: 'brand',
-        style: 'mbb-consulting',
-        size: SIZE,
-        retries: 0,
-      }),
-    })
-    const designed = await designRes.json()
+    let designRes
+    let designed
+    try {
+      designRes = await fetch(`${srv.url}/api/v1/decks/design`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          outline: pages,
+          /* 把第 1 阶段的 plan 送回去：服务端据此**以人的版本为准**重渲染
+             design_spec.md / spec_lock.md，第 2 阶段才会用上游的 page-context。 */
+          plan: outline.plan,
+          topic: '季度回顾',
+          title: outline.title,
+          summary: outline.summary,
+          theme: 'brand',
+          style: 'mbb-consulting',
+          size: SIZE,
+          retries: 0,
+        }),
+      })
+      designed = await designRes.json()
+    } catch (e) {
+      /* 传输层断了（ECONNRESET 之类）：这一段是全链最重的（逐页模型 + Python
+         编译），整机内存吃紧时服务子进程可能先倒。裸栈看不出是谁死的 ——
+         把服务端日志尾巴打出来再抛，失败要能指出是谁先倒的。 */
+      console.error(`设计请求没跑完（${e && e.message}）。服务端日志尾巴：\n${srv.logs().slice(-2000)}`)
+      throw e
+    }
     check('设计路线返回 200', designRes.status === 200, JSON.stringify(designed).slice(0, 300))
     check('拿到课件 id', typeof designed.id === 'string' && designed.id.startsWith('dk_'), String(designed.id))
 
