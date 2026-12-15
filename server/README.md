@@ -14,12 +14,19 @@
 ### a. 独立运行（默认）
 
 ```bash
-npm start                      # → http://127.0.0.1:4177/
+# 第一次（刚拿到代码时）
+npm run install:app     # 装前端依赖（slides/）
+npm run build           # 构建前端 + 单文件外壳
+npm start               # → http://127.0.0.1:4177/
 ```
+
+之后每次只改代码，就只要 `npm start`：
 
 - `/` 前端（`slides/dist-web`；没有就退回单文件外壳 `slides/dist-single/…`）
 - `/api/v1/*` 接口
 - `/shell` 单文件外壳（可下载、可双击打开的 `.wizdeck.html`）
+
+模型怎么配：网页里的「配置」按钮，或下面的环境变量（见 §4）。页面语言固定为简体中文。
 
 #### 开发时：改完代码自动生效
 
@@ -179,8 +186,8 @@ server/
 | 方法 | 路径 | 作用 |
 |---|---|---|
 | GET | `/health` | 能力面：模型、Python、转换器、仓库、**风格目录**、**品牌目录**、**素材能力（图片/旁白）**、上限；**不含密钥** |
-| GET | `/settings/ai` | 当前模型配置；只回 `baseUrl/model/designModel/keySet/source`，**不回密钥** |
-| PUT | `/settings/ai` | 保存网页模型配置（`apiKey` 留空 = 沿用旧密钥；`designModel` 留空 = 逐页用主模型） |
+| GET | `/settings/ai` | 当前模型配置；只回 `baseUrl/model/designModel/designBaseUrl/designKeySet/keySet/source`，**不回任何密钥** |
+| PUT | `/settings/ai` | 保存网页模型配置（`apiKey` 留空 = 沿用旧密钥；`designModel` 留空 = 逐页用主模型；`designBaseUrl`/`designApiKey` 留空 = 逐页沿用主模型的地址与密钥 —— 三项齐填可让逐页换一个厂商） |
 | DELETE | `/settings/ai` | 清除网页配置，回落到环境变量 / 未配置 |
 | POST | `/settings/ai/test` | 用草稿值测试上游连通性 |
 | GET | `/settings/image` | 配图后端与能力（`backend/label/ready/source/keySet/reason/backends[]`）；**不回密钥** |
@@ -722,10 +729,12 @@ SVG 一起重新编号（两步改名，避免撞名）。
 | `WIZDECK_AI_API_KEY` | — | 密钥；网页配置保存后也会写到 `data/ai-settings.json` |
 | `WIZDECK_AI_MODEL` | — | 模型名 |
 | `WIZDECK_AI_DESIGN_MODEL` | — | 「逐页画版面」那一步用的模型名；留空 = 用主模型。画版面是整条链最慢的一段（每页一次模型调用，实测 71~407 秒），同一个端点上换个解码更快的模型能快好几倍（实测 18~36 秒）。网页配置里对应「逐页模型」那个字段 |
+| `WIZDECK_AI_DESIGN_BASE_URL` | — | 逐页模型的独立服务地址（填到 /v1 为止）；留空 = 沿用 `WIZDECK_AI_BASE_URL`。与 `WIZDECK_AI_DESIGN_MODEL` 搭配，可让逐页那一步走**另一家厂商** |
+| `WIZDECK_AI_DESIGN_API_KEY` | — | 逐页独立地址的密钥；留空 = 沿用 `WIZDECK_AI_API_KEY`（换厂商时通常要填，DashScope 的 key 打别家只会换来一句 401） |
 | `WIZDECK_AI_TIMEOUT_MS` | `300000` | 单次模型调用超时 |
 | `WIZDECK_AI_OUTLINE_TIMEOUT_MS` | `600000` | 第 1 阶段（规划）的预算 —— 它要出一整份计划，推理模型还得先「想」一会儿，比普通调用大得多 |
 | `WIZDECK_AI_THINKING_OUTLINE` | `off` | 第 1 阶段要不要让模型先想：`on` / `off` / `auto`。`off` 是默认（实测快 2.4~3.9 倍，产出结构一致；**第一轮没过校验会自动升级成「想得深」再问一次**）。`auto` 不带这个字段 |
-| `WIZDECK_AI_THINKING_DESIGN` | `auto` | 第 2 阶段要不要让模型先想。**不建议关**：实测关掉之后版面几何大量越界，页会被跳过 |
+| `WIZDECK_AI_THINKING_DESIGN` | `off` | 第 2 阶段（逐页写版面）要不要让模型先想：`on` / `off` / `auto`。`off` 是默认（实测 5 页 1609 秒 → 59 秒，而且从「丢 3 页」变成「一页不少」；**快路径画不合格会自动升级成「想得深」再画一遍**，慢但那一页还在）。`auto` 不带这个字段 |
 | `WIZDECK_AI_WEB_CONFIG` | 开 | 设 `0` 关闭网页配置，只认环境变量 |
 | `WIZDECK_DESIGN_CONCURRENCY` | `9` | 第 2 阶段（逐页写版面）同时画几页；上限 12。实测同一个端点上并发 1/3/6/9 都扛得住（无 429/5xx），并发 9 时 9 页一趟跑完，墙钟从「三趟」降到「一趟」。实际并发还被页数夹住（3 页的稿子只跑 3 路） |
 | `WIZDECK_PYTHON` | — | 高保真路线用的解释器（要有 `python-pptx`） |
@@ -752,7 +761,9 @@ apiKey**；页面也不把密钥写进 localStorage。把 `data/` 当成机密�
 
 **「逐页模型」**（`designModel` / `WIZDECK_AI_DESIGN_MODEL`）是可选的第二个模型名：
 只有第 2 阶段「逐页画版面」用它，规划那一步照旧用主模型。留空 = 用主模型（行为与
-从前完全一样）。为什么值得给这个口子 —— 画版面是整条链最慢的一段（每页一次模型
+从前完全一样）。再配 `designBaseUrl` / `designApiKey`（或同名环境变量）可以把逐页
+那一步**换到另一家厂商**：三个字段各自留空都回落到主模型的对应值，所以「同厂商换
+快模型」只填模型名，「换厂商」才需要地址与密钥一起填。为什么值得给这个口子 —— 画版面是整条链最慢的一段（每页一次模型
 调用，实测 71~407 秒），而同一个端点上换个解码更快的模型能快好几倍（实测 18~36
 秒）；规划要的是「想得周全」，画版面是「照着合同执行」，两者对模型的要求本来就不
 一样。「测试连接」会连它一起测，模型名写错当场就能看见。
@@ -862,3 +873,45 @@ class SqlDeckStore {
 
 **没有必须一起搬走的东西**：`core/` 不知道 Express、不知道前端、不知道你们
 的数据库。
+
+---
+
+## 8. 测试
+
+```bash
+npm test        # 全部 28 组验收
+```
+
+每组都**自己起服务、自己造素材**（后端、假上游、PPTX 素材都由测试拉起来），不留
+「要先在后台跑着点什么」的隐式依赖；跑完一组再跑下一组，任何一组失败都算失败。
+
+| 脚本 | 验什么 |
+|---|---|
+| `scripts/test-server-api.mjs` | 接口形状与边角：状态码、错误体、令牌、CORS、静态回退、仓库分页 |
+| `scripts/test-shell-boot.mjs` | 单文件自包含 + SPA 由后端托管 + `?deck=` 打开 + `file://` 双击 |
+| `scripts/test-brand.mjs` | 标记单一事实源、品牌色板、WCAG 对比度、旧品牌色零残留 |
+| `scripts/test-server-pptx.mjs` | 导出物里逐项核对原生表格 / 图表 / 文本框；再导入回来页数一致 |
+| `scripts/test-formula-import.mjs` | 方程没被降级成图片、LaTeX 落对了位置、外壳里真的画出了 MathML |
+| `scripts/test-hifidelity-export.mjs` | 合同 SVG 的语义标记齐不齐，编译出的 `.pptx` 里有没有原生表格 / 公式 / 图表 |
+| `scripts/test-generate.mjs` | 两阶段接口：摘要、大纲裁剪、真表格/真图表、降级、CRUD、错误分类 |
+| `scripts/test-generate-ui.mjs` | 真点一次：输入材料 → 改大纲 → 成稿进编辑器 → 服务端真有这份课件 |
+| `scripts/test-design-route.mjs` | 主线：14 套风格进提示词、数据页出**真表格真图表**、原件下载、改过后的降级 |
+| `scripts/test-strategist.mjs` | 规划阶段：沟通契约 / 叙事模式 / roster、两份 spec 是上游语法、**过上游 `project_manager.py validate`** |
+| `scripts/test-live-render.mjs` | 实时渲染：两个阶段都逐页推进（写完一页先显示） |
+| `scripts/test-design-concurrency.mjs` | 逐页并发：并发真发生（同时在飞 > 1）、**产物顺序仍按大纲**、每页拿到同一份全篇锚点、模型调不通时提前收手 |
+| `scripts/test-thinking.mjs` | 「要不要先想」：off/on 真的发到上游、auto 不带这个字段、**端点不认就自动摘字段重问**、模型写坏一份 JSON 时再问一次就成 |
+| `scripts/test-workbench-layout.mjs` | 工作台：四区的顺序与宽度、左栏两个模式、右栏三个标签、顶栏控件顺序、窄窗口不塌 |
+| `scripts/test-material-extract.mjs` | 材料抽取：docx / pptx / pdf / txt 的纯文本、坏文件与体积上限的诚实报错 |
+| `scripts/test-ai-transport.mjs` | 上游网络层：请求确实走流式（绕开 Node 内置 fetch 的 300 秒上限）、不认 stream 会退回非流式、网络错误翻成人话 |
+| `scripts/test-resilience.mjs` | 单页失败不拖垮整稿：上游抖一次 503 照样出稿；**一页画坏时 roster 与产物文件一起重排** |
+
+单独跑某一组：
+
+```bash
+npm run test:server        # 接口约定与边角
+npm run test:pptx          # PPTX 往返（原生表格 / 图表 / 文本框）
+npm run test:generate      # 两阶段生成
+npm run test:generate-ui   # 真点一次「材料 → 大纲 → 课件」（无头 Chrome）
+npm run test:design-route  # 主线：风格 + 原生对象 + ppt-master 编译 + 原件下载
+npm run test:strategist    # 规划阶段：Strategist → design_spec / spec_lock
+```
